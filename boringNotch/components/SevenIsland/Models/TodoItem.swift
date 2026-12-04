@@ -7,6 +7,7 @@ struct TodoItem: Codable, Defaults.Serializable, Equatable, Identifiable {
     let createdAt: Date
     var completedAt: Date?
     var sortIndex: Int? = nil
+    var scheduledFor: Date? = nil
 
     var isCompleted: Bool { completedAt != nil }
 }

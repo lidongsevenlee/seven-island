@@ -27,6 +27,11 @@ struct TodoView: View {
     @State private var calendarSelection = Date.now
     @State private var isCalendarPresented = false
     @State private var newText = ""
+    @State private var scheduledFor: Date?
+    @State private var daySelection = Date.now
+    @State private var hourSelection = 0
+    @State private var minuteSelection = 0
+    @State private var isTimePickerPresented = false
     @State private var editingID: UUID?
     @State private var editedText = ""
     @State private var todoPendingDeletion: UUID?
@@ -84,6 +89,12 @@ struct TodoView: View {
     private enum Field: Hashable {
         case newItem
         case edit(UUID)
+    }
+
+    private enum TimestampKind: String {
+        case creation = "创建于"
+        case completion = "完成于"
+        case scheduled = "计划于"
     }
 
     var body: some View {
@@ -157,13 +168,14 @@ struct TodoView: View {
             }
 
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, isCurrentPresentation, field == nil, editingID == nil else { return }
+            guard !Task.isCancelled, isCurrentPresentation, field == nil, editingID == nil,
+                  !isCalendarPresented, !isTimePickerPresented else { return }
             vm.makePanelKeyForKeyboardInput()
             field = .newItem
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in referenceDate = .now }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in referenceDate = .now }
-        .onChange(of: isCalendarPresented) { _, presented in
+        .onChange(of: isCalendarPresented || isTimePickerPresented) { _, presented in
             if isCurrentPresentation { vm.setTodoCalendarPresented(presented) }
         }
         .onChange(of: scope) { _, _ in
@@ -219,6 +231,8 @@ struct TodoView: View {
                 .focused($field, equals: .newItem)
                 .onSubmit(addTodo)
 
+            timePickerButton
+
             Button(action: addTodo) {
                 Image(systemName: "plus")
                     .frame(width: 20, height: 20)
@@ -231,6 +245,71 @@ struct TodoView: View {
         .padding(.horizontal, sevenIslandRowInset)
         .padding(.vertical, 4)
         .background(sevenIslandContentBackground, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var timePickerButton: some View {
+        Button {
+            if isTimePickerPresented {
+                isTimePickerPresented = false
+                return
+            }
+            finishEdit()
+            let calendar = Calendar.autoupdatingCurrent
+            let selection = scheduledFor ?? .now
+            daySelection = selection
+            hourSelection = calendar.component(.hour, from: selection)
+            minuteSelection = calendar.component(.minute, from: selection)
+            isCalendarPresented = false
+            vm.setTodoCalendarPresented(true)
+            isTimePickerPresented = true
+        } label: {
+            Image(systemName: scheduledFor == nil ? "clock" : "clock.fill")
+                .foregroundStyle(scheduledFor == nil ? Color.secondary : Color.white)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("选择待办时间")
+        .accessibilityLabel("选择待办时间")
+        .accessibilityValue(scheduledFor?.formatted(date: .abbreviated, time: .shortened) ?? "当前时间")
+        .popover(isPresented: $isTimePickerPresented, arrowEdge: .top) {
+            VStack(alignment: .trailing, spacing: 12) {
+                HStack(spacing: 12) {
+                    TodoDayPicker(selection: $daySelection, calendar: .autoupdatingCurrent)
+                        .fixedSize()
+
+                    HStack(spacing: 3) {
+                        TodoTimeWheel(selection: $hourSelection, values: 0..<24, label: "小时")
+                        Text(":")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        TodoTimeWheel(selection: $minuteSelection, values: 0..<60, label: "分钟")
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("现在") { confirmTime(nil) }
+                    Button("确认", action: confirmTimeSelection)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func confirmTimeSelection() {
+        let calendar = Calendar.autoupdatingCurrent
+        let date = calendar.date(
+            bySettingHour: hourSelection, minute: minuteSelection,
+            second: 0, of: daySelection, matchingPolicy: .nextTimePreservingSmallerComponents
+        )
+        confirmTime(date ?? daySelection)
+    }
+
+    private func confirmTime(_ date: Date?) {
+        scheduledFor = date
+        vm.setTodoCalendarPresented(false, keepingPanelOpen: true)
+        isTimePickerPresented = false
     }
 
     private func filters(_ dates: [Date], in calendar: Calendar, todayHasItems: Bool?) -> some View {
@@ -286,6 +365,7 @@ struct TodoView: View {
             }
             finishEdit()
             calendarSelection = selectedDay ?? displayedWeekDate
+            isTimePickerPresented = false
             vm.setTodoCalendarPresented(true)
             isCalendarPresented = true
         } label: {
@@ -541,8 +621,11 @@ struct TodoView: View {
 
             if editingID != item.id {
                 HStack(spacing: 8) {
+                    if let scheduledFor = item.scheduledFor {
+                        timestamp(scheduledFor, relativeTo: sectionDate, kind: .scheduled)
+                    }
                     if let completedAt = item.completedAt {
-                        timestamp(completedAt, relativeTo: sectionDate, isCompletion: true)
+                        timestamp(completedAt, relativeTo: sectionDate, kind: .completion)
                     }
                     timestamp(item.createdAt, relativeTo: sectionDate)
                 }
@@ -558,14 +641,14 @@ struct TodoView: View {
         .background(sevenIslandContentBackground, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func timestamp(_ date: Date, relativeTo sectionDate: Date, isCompletion: Bool = false) -> some View {
+    private func timestamp(_ date: Date, relativeTo sectionDate: Date, kind: TimestampKind = .creation) -> some View {
         let calendar = Calendar.autoupdatingCurrent
         let time = Text(date, format: .dateTime.hour().minute())
         let text = calendar.isDate(date, inSameDayAs: sectionDate) ? time : Text("\(dateLabel(date, in: calendar)) \(time)")
-        let title = isCompletion ? "完成于" : "创建于"
-        let label = "\(title) \(date.formatted(date: .abbreviated, time: .shortened))"
-        return text
-            .strikethrough(isCompletion)
+        let display = kind == .scheduled ? Text("\(Image(systemName: "clock")) \(text)") : text
+        let label = "\(kind.rawValue) \(date.formatted(date: .abbreviated, time: .shortened))"
+        return display
+            .strikethrough(kind == .completion)
             .help(label)
             .accessibilityLabel(label)
     }
@@ -573,9 +656,11 @@ struct TodoView: View {
     private func addTodo() {
         finishEdit()
         let date = Date.now
-        guard store.add(newText, at: date) != nil else { return }
+        guard store.add(newText, scheduledFor: scheduledFor, at: date) != nil else { return }
         referenceDate = date
         newText = ""
+        scheduledFor = nil
+        isTimePickerPresented = false
         todoPendingDeletion = nil
         pendingClear = nil
         if calendarWeek != nil { calendarWeek = nil }
@@ -697,6 +782,118 @@ private struct TodoCalendarIcon: Shape {
     }
 }
 
+@MainActor
+private func makeTodoDayPicker(date: Date, calendar: Calendar, label: String) -> NSDatePicker {
+    let picker = NSDatePicker()
+    picker.datePickerStyle = .clockAndCalendar
+    picker.datePickerElements = .yearMonthDay
+    picker.datePickerMode = .single
+    picker.calendar = calendar
+    picker.locale = calendar.locale ?? .autoupdatingCurrent
+    picker.timeZone = calendar.timeZone
+    picker.dateValue = date
+    picker.isBordered = false
+    picker.isBezeled = false
+    picker.drawsBackground = false
+    picker.focusRingType = .none
+    picker.cell?.focusRingType = .none
+    picker.controlSize = .large
+    picker.setAccessibilityLabel(label)
+    picker.sizeToFit()
+    return picker
+}
+
+private struct TodoDayPicker: NSViewRepresentable {
+    @Binding var selection: Date
+    let calendar: Calendar
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selection: $selection)
+    }
+
+    func makeNSView(context: Context) -> NSDatePicker {
+        let picker = makeTodoDayPicker(date: selection, calendar: calendar, label: "日期")
+        picker.target = context.coordinator
+        picker.action = #selector(Coordinator.selectDate(_:))
+        return picker
+    }
+
+    func updateNSView(_ picker: NSDatePicker, context: Context) {
+        context.coordinator.selection = $selection
+        if !calendar.isDate(picker.dateValue, inSameDayAs: selection) { picker.dateValue = selection }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSDatePicker, context: Context) -> CGSize? {
+        nsView.fittingSize
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var selection: Binding<Date>
+
+        init(selection: Binding<Date>) {
+            self.selection = selection
+        }
+
+        @objc func selectDate(_ picker: NSDatePicker) {
+            selection.wrappedValue = picker.dateValue
+        }
+    }
+}
+
+private struct TodoTimeWheel: View {
+    @Binding var selection: Int
+    let values: Range<Int>
+    let label: String
+
+    private let rowHeight: CGFloat = 24
+
+    var body: some View {
+        let scrollSelection = Binding<Int?>(get: { selection }, set: { value in
+            if let value { selection = value }
+        })
+
+        ScrollView(.vertical) {
+            LazyVStack(spacing: 0) {
+                ForEach(values, id: \.self) { value in
+                    Button {
+                        selection = value
+                    } label: {
+                        Text(value, format: .number.precision(.integerLength(2)))
+                            .foregroundStyle(value == selection ? Color.primary : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: rowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .contentMargins(.vertical, rowHeight * 2, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: scrollSelection, anchor: .center)
+        .font(.system(size: 13, weight: .medium).monospacedDigit())
+        .frame(width: 34, height: rowHeight * 5)
+        .background {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(.primary.opacity(0.08))
+                .frame(height: rowHeight)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(selection.formatted())
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: selection = min(selection + 1, values.upperBound - 1)
+            case .decrement: selection = max(selection - 1, values.lowerBound)
+            @unknown default: break
+            }
+        }
+    }
+}
+
 private struct TodoCalendarPopover: NSViewRepresentable {
     @Binding var isPresented: Bool
     let date: Date
@@ -735,22 +932,7 @@ private struct TodoCalendarPopover: NSViewRepresentable {
 
         func show(anchor: NSView, date: Date, calendar: Calendar) {
             guard panel == nil, let parent = anchor.window else { return }
-            let picker = NSDatePicker()
-            picker.datePickerStyle = .clockAndCalendar
-            picker.datePickerElements = .yearMonthDay
-            picker.datePickerMode = .single
-            picker.calendar = calendar
-            picker.locale = calendar.locale ?? .autoupdatingCurrent
-            picker.timeZone = calendar.timeZone
-            picker.dateValue = date
-            picker.isBordered = false
-            picker.isBezeled = false
-            picker.drawsBackground = false
-            picker.focusRingType = .none
-            picker.cell?.focusRingType = .none
-            picker.controlSize = .large
-            picker.setAccessibilityLabel("筛选日期")
-            picker.sizeToFit()
+            let picker = makeTodoDayPicker(date: date, calendar: calendar, label: "筛选日期")
 
             let padding: CGFloat = 6
             let size = CGSize(width: picker.frame.width + 2 * padding, height: picker.frame.height + 2 * padding)

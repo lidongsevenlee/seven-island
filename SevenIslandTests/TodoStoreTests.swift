@@ -18,12 +18,13 @@ enum TodoStoreTests {
         let today = calendar.date(byAdding: .day, value: 1, to: yesterday)!
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
         let now = today.addingTimeInterval(120)
+        let scheduledTime = tomorrow.addingTimeInterval(14 * 3600 + 30 * 60)
 
         expect(store.add(" \n ", at: now) == nil, "ignores empty new items")
         let carried = store.add("之前未完成", at: today.addingTimeInterval(-60))!
         let earlierCompleted = store.add("昨天完成", at: yesterday.addingTimeInterval(100))!
         store.toggleCompletion(for: earlierCompleted, at: yesterday.addingTimeInterval(200))
-        let current = store.add("  新待办  ", at: today.addingTimeInterval(60))!
+        let current = store.add("  新待办  ", scheduledFor: scheduledTime, at: today.addingTimeInterval(60))!
         let currentCompleted = store.add("今天完成", at: now)!
         store.toggleCompletion(for: currentCompleted, at: now)
 
@@ -60,9 +61,11 @@ enum TodoStoreTests {
         let reloaded = TodoStore(itemsKey: itemsKey)
         expect(reloaded.items == store.items, "restores tasks and timestamps from the local store")
         expect(reloaded.items.first { $0.id == carried }?.completedAt == now, "records completion time")
+        expect(reloaded.items.first { $0.id == carried }?.scheduledFor == nil, "restores tasks without a scheduled time")
         let edited = reloaded.items.first { $0.id == current }
         expect(edited?.text == "修改后的待办" && edited?.createdAt == today.addingTimeInterval(60),
                "editing preserves the original creation time")
+        expect(edited?.scheduledFor == scheduledTime, "restores the selected date and time after title edits and completion changes")
         reloaded.toggleCompletion(for: carried, at: now)
         let nextDay = reloaded.sections(for: .today, on: tomorrow, in: calendar)
         expect(nextDay.map(\.id) == [.today] && nextDay.flatMap(\.items).map(\.id) == [current, carried],

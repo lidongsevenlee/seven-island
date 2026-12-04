@@ -23,10 +23,10 @@ final class TodoStore: ObservableObject {
     }
 
     @discardableResult
-    func add(_ text: String, at date: Date = .now) -> UUID? {
+    func add(_ text: String, scheduledFor: Date? = nil, at date: Date = .now) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let item = TodoItem(id: UUID(), text: text, createdAt: date, completedAt: nil)
+        let item = TodoItem(id: UUID(), text: text, createdAt: date, completedAt: nil, scheduledFor: scheduledFor)
         save([item] + items)
         return item.id
     }
