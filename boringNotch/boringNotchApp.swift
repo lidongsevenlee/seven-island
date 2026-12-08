@@ -69,6 +69,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
     private var tabShortcutObserver: AnyCancellable?
+    private var todoReminders: TodoReminderScheduler?
     private weak var trackingMenu: NSMenu?
     private var isScreenLocked = false
     private var unlockTask: Task<Void, Never>?
@@ -79,6 +80,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
+        todoReminders = nil
         if let observer = screenLockedObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenLockedObserver = nil
@@ -233,6 +236,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         refreshNotchWindows()
 
+        todoReminders = TodoReminderScheduler(store: .shared) { [weak self] item in
+            guard let self, !self.isScreenLocked, self.unlockTask == nil, !self.coordinator.firstLaunch else { return false }
+            return self.notchWindows.showTodoReminder(for: item, at: NSEvent.mouseLocation)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(todoReminderClockChanged),
+                                               name: .NSSystemClockDidChange, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(todoReminderClockChanged),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
+
         if coordinator.firstLaunch {
             DispatchQueue.main.async {
                 self.showOnboardingWindow()
@@ -266,6 +278,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func todoReminderClockChanged(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.todoReminders?.refresh() }
+    }
+
     private func refreshNotchWindows() {
         let displays: [NotchDisplay] = NSScreen.screens.compactMap { screen in
             guard let uuid = screen.displayUUID else { return nil }
@@ -291,6 +307,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             presentation = unlockTask == nil ? .desktop : .lockScreen
         }
         notchWindows.reconcile(displays: displays, mode: mode, presentation: presentation)
+        todoReminders?.isSuspended = presentation != .desktop || displays.isEmpty
     }
 
     @objc func showMenu() {

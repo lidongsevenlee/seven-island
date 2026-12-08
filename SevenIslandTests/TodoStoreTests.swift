@@ -49,9 +49,9 @@ enum TodoStoreTests {
                "moves a newly completed task behind the active tasks")
         store.toggleCompletion(for: current, at: now)
 
-        store.updateText(" \n ", for: current)
+        store.update(current, text: " \n ", scheduledFor: scheduledTime)
         expect(store.items.first { $0.id == current }?.text == "新待办", "preserves a title on empty edit")
-        store.updateText(" 修改后的待办 ", for: current)
+        store.update(current, text: " 修改后的待办 ", scheduledFor: scheduledTime)
         store.toggleCompletion(for: carried, at: now)
         expect(store.sections(for: .today, on: now, in: calendar).flatMap(\.items).map(\.id) == [current, currentCompleted, carried],
                "keeps carryover finished today in the completed group")
@@ -94,7 +94,80 @@ enum TodoStoreTests {
                                calendar: calendar)
         let weekKey = Defaults.Key<[TodoItem]>("weekItems", default: [], suite: suite)
         testWeekDates(itemsKey: weekKey, in: calendar)
+        let remindersKey = Defaults.Key<[TodoItem]>("reminderItems", default: [], suite: suite)
+        testReminders(itemsKey: remindersKey)
         print("TodoStoreTests passed")
+    }
+
+    private static func testReminders(itemsKey: Defaults.Key<[TodoItem]>) {
+        let store = TodoStore(itemsKey: itemsKey)
+        let past = Date.now.addingTimeInterval(-60)
+        let due = store.add("到期", scheduledFor: past)!
+        let completed = store.add("已完成", scheduledFor: past)!
+        let deleted = store.add("已删除", scheduledFor: past)!
+        store.add("随手添加")
+        store.toggleCompletion(for: completed)
+        store.delete(deleted)
+
+        var canPresent = false
+        var reminders: [UUID] = []
+        let scheduler = TodoReminderScheduler(store: store) { item in
+            guard canPresent else { return false }
+            reminders.append(item.id)
+            return true
+        }
+        scheduler.refresh()
+        expect(store.items.first { $0.id == due }?.remindedAt == nil, "an unavailable panel leaves the reminder pending")
+        expect(store.items.first { $0.id == due }?.hasUnresolvedReminder == false,
+               "a pending notification has no highlight")
+
+        scheduler.isSuspended = true
+        canPresent = true
+        scheduler.refresh()
+        expect(reminders.isEmpty, "reminders wait while presentation is suspended")
+        scheduler.isSuspended = false
+        expect(reminders == [due], "resuming presents the unfinished due task")
+        scheduler.refresh()
+        expect(reminders == [due], "a delivered reminder fires once")
+        expect(TodoStore(itemsKey: itemsKey).items.first { $0.id == due }?.hasUnresolvedReminder == true,
+               "the delivered reminder stays highlighted across launches")
+
+        let deadline = Date.now.addingTimeInterval(0.25)
+        let upcoming = store.add("即将到期", scheduledFor: deadline)!
+        scheduler.refresh()
+        expect(reminders == [due], "a future task waits for its deadline")
+        RunLoop.current.run(until: deadline.addingTimeInterval(0.4))
+        expect(reminders == [due, upcoming], "the timer fires for the next scheduled task")
+        expect(Set(store.items.filter(\.hasUnresolvedReminder).map(\.id)) == [due, upcoming],
+               "each delivered reminder keeps its own highlight")
+        store.toggleCompletion(for: upcoming)
+        expect(store.items.first { $0.id == upcoming }?.hasUnresolvedReminder == false,
+               "completing a reminded task removes its highlight")
+
+        let deliveredAt = store.items.first { $0.id == due }?.remindedAt
+        store.update(due, text: "改了标题", scheduledFor: past)
+        expect(store.items.first { $0.id == due }?.remindedAt == deliveredAt,
+               "a title edit preserves delivery for the existing schedule")
+
+        store.update(due, text: "改了标题", scheduledFor: past.addingTimeInterval(10))
+        expect(store.items.first { $0.id == due }?.hasUnresolvedReminder == true,
+               "moving the deadline to another past time preserves the highlight")
+
+        let editDate = Date.now
+        let rescheduled = editDate.addingTimeInterval(0.25)
+        store.update(due, text: "改了标题", scheduledFor: rescheduled, at: editDate)
+        let reloaded = TodoStore(itemsKey: itemsKey).items.first { $0.id == due }
+        expect(reloaded?.pendingReminderDate == rescheduled && reloaded?.hasUnresolvedReminder == false,
+               "postponing clears the highlight and persists a new pending reminder")
+        RunLoop.current.run(until: rescheduled.addingTimeInterval(0.4))
+        expect(reminders == [due, upcoming, due], "the edited task reminds at its new time")
+        expect(store.items.first { $0.id == due }?.hasUnresolvedReminder == true,
+               "the highlight returns when the postponed reminder is delivered")
+
+        store.update(due, text: "改了标题", scheduledFor: nil)
+        let unscheduled = TodoStore(itemsKey: itemsKey).items.first { $0.id == due }
+        expect(unscheduled?.scheduledFor == nil && unscheduled?.hasUnresolvedReminder == true,
+               "clearing the schedule retains the unresolved reminder")
     }
 
     private static func testWeekDates(itemsKey: Defaults.Key<[TodoItem]>, in calendar: Calendar) {

@@ -8,7 +8,7 @@ enum NotchDiagnostics {
 @MainActor
 final class NotchInteraction {
     enum OpenTrigger: String {
-        case click, hover, shortcut, tabShortcut
+        case click, hover, shortcut, tabShortcut, todoReminder
     }
 
     enum Popover: Hashable {
@@ -195,8 +195,16 @@ final class NotchInteraction {
     }
 
     func openFromTabShortcut() {
+        openTab(trigger: .tabShortcut)
+    }
+
+    func openForTodoReminder() {
+        openTab(trigger: .todoReminder)
+    }
+
+    private func openTab(trigger: OpenTrigger) {
         cancelPendingTransitions()
-        setOpenState(trigger: .tabShortcut)
+        setOpenState(trigger: trigger)
         resetPointerTracking()
     }
 
@@ -205,7 +213,7 @@ final class NotchInteraction {
         awaitingPointerExitAfterEscape = false
         var next = state
         next.notchState = .open
-        next.allowsEscapeDismissal = trigger == .shortcut || trigger == .tabShortcut
+        next.allowsEscapeDismissal = trigger == .shortcut || trigger == .tabShortcut || trigger == .todoReminder
         state = next
     }
 

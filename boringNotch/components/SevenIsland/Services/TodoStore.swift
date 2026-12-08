@@ -31,11 +31,18 @@ final class TodoStore: ObservableObject {
         return item.id
     }
 
-    func updateText(_ text: String, for id: UUID) {
+    func update(_ id: UUID, text: String, scheduledFor: Date?, at date: Date = .now) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        var item = items[index]
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let index = items.firstIndex(where: { $0.id == id }), items[index].text != text else { return }
+        if !text.isEmpty { item.text = text }
+        if item.scheduledFor != scheduledFor {
+            item.scheduledFor = scheduledFor
+            if let scheduledFor, scheduledFor > date { item.remindedAt = nil }
+        }
+        guard item != items[index] else { return }
         var next = items
-        next[index].text = text
+        next[index] = item
         save(next)
     }
 
@@ -43,6 +50,14 @@ final class TodoStore: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         var next = items
         next[index].completedAt = next[index].isCompleted ? nil : date
+        save(next)
+    }
+
+    func markReminded(_ id: UUID, at date: Date) {
+        guard let index = items.firstIndex(where: { $0.id == id }),
+              let reminderDate = items[index].pendingReminderDate, reminderDate <= date else { return }
+        var next = items
+        next[index].remindedAt = date
         save(next)
     }
 

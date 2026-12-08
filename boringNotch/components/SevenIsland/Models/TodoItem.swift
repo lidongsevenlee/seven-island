@@ -8,8 +8,11 @@ struct TodoItem: Codable, Defaults.Serializable, Equatable, Identifiable {
     var completedAt: Date?
     var sortIndex: Int? = nil
     var scheduledFor: Date? = nil
+    var remindedAt: Date? = nil
 
     var isCompleted: Bool { completedAt != nil }
+    var hasUnresolvedReminder: Bool { !isCompleted && remindedAt != nil }
+    var pendingReminderDate: Date? { isCompleted || remindedAt != nil ? nil : scheduledFor }
 }
 
 enum TodoFilter: Hashable {

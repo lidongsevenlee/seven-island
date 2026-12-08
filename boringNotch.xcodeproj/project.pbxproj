@@ -23,6 +23,7 @@
 		7E2001010000000000000001 /* MemoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2000010000000000000001 /* MemoItem.swift */; };
 		7E2201010000000000000001 /* TodoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2200010000000000000001 /* TodoItem.swift */; };
 		7E2201020000000000000002 /* TodoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2200020000000000000002 /* TodoStore.swift */; };
+		7E2201040000000000000004 /* TodoReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2200040000000000000004 /* TodoReminderScheduler.swift */; };
 		7E2201030000000000000003 /* TodoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2200030000000000000003 /* TodoView.swift */; };
 		7E1001010000000000000001 /* ClipboardHistoryItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1000010000000000000001 /* ClipboardHistoryItem.swift */; };
 		7E1001020000000000000002 /* ProjectItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1000020000000000000002 /* ProjectItem.swift */; };
@@ -213,6 +214,7 @@
 		7E2000010000000000000001 /* MemoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoItem.swift; sourceTree = "<group>"; };
 		7E2200010000000000000001 /* TodoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoItem.swift; sourceTree = "<group>"; };
 		7E2200020000000000000002 /* TodoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoStore.swift; sourceTree = "<group>"; };
+		7E2200040000000000000004 /* TodoReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoReminderScheduler.swift; sourceTree = "<group>"; };
 		7E2200030000000000000003 /* TodoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoView.swift; sourceTree = "<group>"; };
 		7E1000010000000000000001 /* ClipboardHistoryItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistoryItem.swift; sourceTree = "<group>"; };
 		7E1000020000000000000002 /* ProjectItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectItem.swift; sourceTree = "<group>"; };
@@ -533,6 +535,7 @@
 				439E0F941E6249519EF21250 /* ScreenshotAnnotations.swift */,
 				7E2000020000000000000002 /* MemoStore.swift */,
 				7E2200020000000000000002 /* TodoStore.swift */,
+				7E2200040000000000000004 /* TodoReminderScheduler.swift */,
 				7E1000050000000000000005 /* ProjectLauncherService.swift */,
 				7E1000060000000000000006 /* AppLauncherService.swift */,
 			);
@@ -967,6 +970,7 @@
 				7E2001010000000000000001 /* MemoItem.swift in Sources */,
 				7E2201010000000000000001 /* TodoItem.swift in Sources */,
 				7E2201020000000000000002 /* TodoStore.swift in Sources */,
+				7E2201040000000000000004 /* TodoReminderScheduler.swift in Sources */,
 				7E2201030000000000000003 /* TodoView.swift in Sources */,
 				9AB0C6BD2C73C9CB00F7CD30 /* MusicHomeView.swift in Sources */,
 				115C12EC2ED3D003009754CA /* OpenNotchHUD.swift in Sources */,

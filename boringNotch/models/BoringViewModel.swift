@@ -22,6 +22,7 @@ class BoringViewModel: NSObject, ObservableObject {
     let animation: Animation?
 
     @Published var contentType: ContentType = .normal
+    @Published private(set) var todoReminderID: UUID?
     @Published private var interactionState = NotchInteraction.State()
 
     var notchState: NotchState { interactionState.notchState }
@@ -276,6 +277,25 @@ class BoringViewModel: NSObject, ObservableObject {
         makePanelKeyForKeyboardInput()
     }
 
+    func showTodoReminder(for item: TodoItem) -> Bool {
+        guard todoReminderID == nil, interactionState.activePopovers.isEmpty, !interactionState.isReorderingTodo,
+              !interactionState.isSamplingScreenColor, !interactionState.isCapturingScreenshot else { return false }
+
+        let calendar = Calendar.autoupdatingCurrent
+        let filter: TodoFilter = calendar.startOfDay(for: item.createdAt) > .now ? .all : .today
+        let scope = TodoListScope(filter: filter)
+        if coordinator.todoListScope != scope { coordinator.todoListScope = scope }
+        if coordinator.todoCalendarWeek != nil { coordinator.todoCalendarWeek = nil }
+        if coordinator.currentView != .todo { coordinator.currentView = .todo }
+        todoReminderID = item.id
+        interaction.openForTodoReminder()
+        return true
+    }
+
+    func clearTodoReminder() {
+        if todoReminderID != nil { todoReminderID = nil }
+    }
+
     @discardableResult
     func dismissFromEscape() -> Bool {
         interaction.dismissFromEscape()
@@ -381,6 +401,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     private func applyClosedEffects() {
+        clearTodoReminder()
         coordinator.sneakPeek.show = false
         edgeAutoOpenActive = false
     }

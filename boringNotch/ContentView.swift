@@ -186,6 +186,7 @@ struct ContentView: View {
                             vm.measuredMusicContentHeight = nil
                         }
                         guard view != .todo else { return }
+                        vm.clearTodoReminder()
                         withAnimation(.smooth(duration: 0.35)) {
                             vm.setOpenNotchHeight(openNotchSize.height)
                         }

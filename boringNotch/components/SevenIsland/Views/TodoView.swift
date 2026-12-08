@@ -28,13 +28,13 @@ struct TodoView: View {
     @State private var isCalendarPresented = false
     @State private var newText = ""
     @State private var scheduledFor: Date?
-    @State private var daySelection = Date.now
-    @State private var hourSelection = 0
-    @State private var minuteSelection = 0
-    @State private var isTimePickerPresented = false
+    @State private var timePickerTarget: TimePickerTarget?
     @State private var editingID: UUID?
     @State private var editedText = ""
+    @State private var editedScheduledFor: Date?
     @State private var todoPendingDeletion: UUID?
+    @State private var expandedActionsID: UUID?
+    @State private var shakingRowID: UUID?
     @State private var pendingClear: ClearRequest?
     @State private var pendingCompletionMoves: [UUID: UUID] = [:]
     @State private var reorder = RowReorder<UUID>(spacing: Self.rowSpacing)
@@ -44,9 +44,13 @@ struct TodoView: View {
     private let spacing: CGFloat = 8
     private let rowControlHeight: CGFloat = 20
     private let rowVerticalInset: CGFloat = 5
+    private let rowActionsWidth: CGFloat = 84
+    private let rowActionButtonWidth: CGFloat = 20
+    private let rowActionSpacing: CGFloat = 4
     private let eagerRowLimit = 24
 
     private var maximumContentHeight: CGFloat { compactContentHeight * 2 }
+    private var isTimePickerPresented: Bool { timePickerTarget != nil }
     private var panelAnimation: Animation? { reduceMotion ? nil : .smooth(duration: 0.35) }
     private var filter: TodoFilter { scope.filter }
     private var grouping: TodoDateGrouping { scope.grouping }
@@ -87,6 +91,11 @@ struct TodoView: View {
     }
 
     private enum Field: Hashable {
+        case newItem
+        case edit(UUID)
+    }
+
+    private enum TimePickerTarget: Equatable {
         case newItem
         case edit(UUID)
     }
@@ -134,23 +143,29 @@ struct TodoView: View {
                         ListMeasurement(scope: scope, rowCount: rowCount, height: geometry.size.height)
                     } action: { listMeasurement = $0 }
             } else {
-                ScrollView {
-                    if rowCount > eagerRowLimit && fillsAvailableHeight {
-                        LazyVStack(alignment: .leading, spacing: Self.rowSpacing) {
-                            listRows(entries, in: calendar)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                            listRows(entries, in: calendar)
-                        }
-                        .onGeometryChange(for: ListMeasurement.self) { geometry in
-                            ListMeasurement(scope: scope, rowCount: rowCount, height: geometry.size.height)
-                        } action: { measurement in
-                            if !fillsAvailableHeight { listMeasurement = measurement }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if rowCount > eagerRowLimit && fillsAvailableHeight {
+                            LazyVStack(alignment: .leading, spacing: Self.rowSpacing) {
+                                listRows(entries, in: calendar)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: Self.rowSpacing) {
+                                listRows(entries, in: calendar)
+                            }
+                            .onGeometryChange(for: ListMeasurement.self) { geometry in
+                                ListMeasurement(scope: scope, rowCount: rowCount, height: geometry.size.height)
+                            } action: { measurement in
+                                if !fillsAvailableHeight { listMeasurement = measurement }
+                            }
                         }
                     }
+                    .id(scope)
+                    .task(id: vm.todoReminderID) {
+                        guard let id = vm.todoReminderID, isCurrentPresentation else { return }
+                        await revealReminder(id, using: proxy)
+                    }
                 }
-                .id(scope)
             }
         }
         .task(id: scope) {
@@ -162,13 +177,13 @@ struct TodoView: View {
             }
         }
         .task(id: vm.notchState) {
-            guard vm.notchState == .open else { return }
+            guard vm.notchState == .open, vm.todoReminderID == nil else { return }
             if Defaults[.showOnAllDisplays], let display = vm.display, !display.frame.contains(NSEvent.mouseLocation) {
                 return
             }
 
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, isCurrentPresentation, field == nil, editingID == nil,
+            guard !Task.isCancelled, isCurrentPresentation, vm.todoReminderID == nil, field == nil, editingID == nil,
                   !isCalendarPresented, !isTimePickerPresented else { return }
             vm.makePanelKeyForKeyboardInput()
             field = .newItem
@@ -180,6 +195,7 @@ struct TodoView: View {
         }
         .onChange(of: scope) { _, _ in
             todoPendingDeletion = nil
+            expandedActionsID = nil
             pendingClear = nil
             reorder.reset()
         }
@@ -193,11 +209,11 @@ struct TodoView: View {
                 vm.setOpenNotchHeight(height, minimum: openNotchSize.height - compactContentHeight)
             }
         }
-        .onChange(of: field) { previous, current in
+        .onChange(of: field) { _, current in
             guard isCurrentPresentation else { return }
             if current != nil { vm.makePanelKeyForKeyboardInput() }
             vm.isTextInputFocused = current != nil
-            if case .edit(let id) = previous, id == editingID { finishEdit() }
+            if current == .newItem { finishEdit() }
         }
         .onDisappear {
             finishEdit()
@@ -208,6 +224,7 @@ struct TodoView: View {
                 vm.setTodoCalendarPresented(false)
             }
             todoPendingDeletion = nil
+            expandedActionsID = nil
             pendingClear = nil
             pendingCompletionMoves.removeAll()
             reorder.reset()
@@ -223,6 +240,22 @@ struct TodoView: View {
         return panelInsets + min(controlsHeight + spacing + listMeasurement.height, maximumContentHeight)
     }
 
+    private func revealReminder(_ id: UUID, using proxy: ScrollViewProxy) async {
+        defer {
+            if shakingRowID == id { shakingRowID = nil }
+            if vm.todoReminderID == id { vm.clearTodoReminder() }
+        }
+
+        try? await Task.sleep(for: .milliseconds(420))
+        guard !Task.isCancelled, isCurrentPresentation, vm.todoReminderID == id else { return }
+        proxy.scrollTo(AnyHashable(id), anchor: .center)
+
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled, isCurrentPresentation, vm.todoReminderID == id else { return }
+        shakingRowID = id
+        try? await Task.sleep(for: .milliseconds(950))
+    }
+
     private var composer: some View {
         HStack(spacing: sevenIslandRowSpacing) {
             TextField("添加待办…", text: $newText)
@@ -231,7 +264,7 @@ struct TodoView: View {
                 .focused($field, equals: .newItem)
                 .onSubmit(addTodo)
 
-            timePickerButton
+            timePickerButton(for: .newItem, selection: $scheduledFor)
 
             Button(action: addTodo) {
                 Image(systemName: "plus")
@@ -247,69 +280,21 @@ struct TodoView: View {
         .background(sevenIslandContentBackground, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var timePickerButton: some View {
-        Button {
-            if isTimePickerPresented {
-                isTimePickerPresented = false
-                return
+    private func timePickerButton(for target: TimePickerTarget, selection: Binding<Date?>) -> some View {
+        TodoTimePickerButton(
+            selection: selection, isEditing: target != .newItem, isActive: timePickerTarget == target,
+            onOpen: {
+                if target == .newItem { finishEdit() }
+                isCalendarPresented = false
+                vm.setTodoCalendarPresented(true)
+                timePickerTarget = target
+            },
+            onClose: { confirmed in
+                guard timePickerTarget == target else { return }
+                if confirmed { vm.setTodoCalendarPresented(false, keepingPanelOpen: true) }
+                timePickerTarget = nil
             }
-            finishEdit()
-            let calendar = Calendar.autoupdatingCurrent
-            let selection = scheduledFor ?? .now
-            daySelection = selection
-            hourSelection = calendar.component(.hour, from: selection)
-            minuteSelection = calendar.component(.minute, from: selection)
-            isCalendarPresented = false
-            vm.setTodoCalendarPresented(true)
-            isTimePickerPresented = true
-        } label: {
-            Image(systemName: scheduledFor == nil ? "clock" : "clock.fill")
-                .foregroundStyle(scheduledFor == nil ? Color.secondary : Color.white)
-                .frame(width: 20, height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("选择待办时间")
-        .accessibilityLabel("选择待办时间")
-        .accessibilityValue(scheduledFor?.formatted(date: .abbreviated, time: .shortened) ?? "当前时间")
-        .popover(isPresented: $isTimePickerPresented, arrowEdge: .top) {
-            VStack(alignment: .trailing, spacing: 12) {
-                HStack(spacing: 12) {
-                    TodoDayPicker(selection: $daySelection, calendar: .autoupdatingCurrent)
-                        .fixedSize()
-
-                    HStack(spacing: 3) {
-                        TodoTimeWheel(selection: $hourSelection, values: 0..<24, label: "小时")
-                        Text(":")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        TodoTimeWheel(selection: $minuteSelection, values: 0..<60, label: "分钟")
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button("现在") { confirmTime(nil) }
-                    Button("确认", action: confirmTimeSelection)
-                        .keyboardShortcut(.defaultAction)
-                }
-            }
-            .padding(12)
-        }
-    }
-
-    private func confirmTimeSelection() {
-        let calendar = Calendar.autoupdatingCurrent
-        let date = calendar.date(
-            bySettingHour: hourSelection, minute: minuteSelection,
-            second: 0, of: daySelection, matchingPolicy: .nextTimePreservingSmallerComponents
         )
-        confirmTime(date ?? daySelection)
-    }
-
-    private func confirmTime(_ date: Date?) {
-        scheduledFor = date
-        vm.setTodoCalendarPresented(false, keepingPanelOpen: true)
-        isTimePickerPresented = false
     }
 
     private func filters(_ dates: [Date], in calendar: Calendar, todayHasItems: Bool?) -> some View {
@@ -365,7 +350,7 @@ struct TodoView: View {
             }
             finishEdit()
             calendarSelection = selectedDay ?? displayedWeekDate
-            isTimePickerPresented = false
+            timePickerTarget = nil
             vm.setTodoCalendarPresented(true)
             isCalendarPresented = true
         } label: {
@@ -509,61 +494,82 @@ struct TodoView: View {
 
     private func row(_ item: TodoItem, sectionDate: Date) -> some View {
         let isConfirmingDeletion = todoPendingDeletion == item.id
+        let actionsExpanded = expandedActionsID == item.id
+        let shakes = shakingRowID == item.id && !reduceMotion
+        let background = item.hasUnresolvedReminder ? Color(red: 0.40, green: 0.20, blue: 0.22) : Color(white: 0.16)
         return TodoRow(item: item, sectionDate: sectionDate, isEditing: editingID == item.id,
-                       isConfirmingDeletion: isConfirmingDeletion) { isHovered in
-            rowContent(item, sectionDate: sectionDate, isConfirmingDeletion: isConfirmingDeletion, isHovered: isHovered)
+                       isTimePickerActive: timePickerTarget == .edit(item.id),
+                       isConfirmingDeletion: isConfirmingDeletion, actionsExpanded: actionsExpanded) {
+            rowContent(item, sectionDate: sectionDate, isConfirmingDeletion: isConfirmingDeletion,
+                       actionsExpanded: actionsExpanded, background: background)
         }
         .equatable()
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: shakes) { row, offset in
+            row.offset(x: shakes ? offset : 0)
+        } keyframes: { _ in
+            LinearKeyframe(-6, duration: 0.075)
+            LinearKeyframe(6, duration: 0.075)
+            LinearKeyframe(-5, duration: 0.075)
+            LinearKeyframe(5, duration: 0.075)
+            LinearKeyframe(-3, duration: 0.075)
+            LinearKeyframe(3, duration: 0.075)
+            LinearKeyframe(0, duration: 0.075)
+        }
         .contextMenu {
-            Button("编辑待办") { edit(item) }
-            Button(isConfirmingDeletion ? "确认删除待办" : "删除待办", role: .destructive) {
-                deleteOrConfirm(item)
+            if editingID != item.id {
+                Button("编辑待办") { edit(item) }
+                Button(isConfirmingDeletion ? "确认删除待办" : "删除待办", role: .destructive) {
+                    deleteOrConfirm(item)
+                }
             }
         }
-        .reorderRow(item.id, in: reorder, background: Color(white: 0.16))
+        .reorderRow(item.id, in: reorder, background: background)
     }
 
     private func rowContent(
-        _ item: TodoItem, sectionDate: Date, isConfirmingDeletion: Bool, isHovered: Bool
+        _ item: TodoItem, sectionDate: Date, isConfirmingDeletion: Bool, actionsExpanded: Bool, background: Color
     ) -> some View {
-        let showsReorderHandle = isHovered || reorder.source == item.id
-        let showsDeleteButton = isHovered || isConfirmingDeletion
-        let hoverAnimation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.12)
-
+        let isEditing = editingID == item.id
         return HStack(spacing: sevenIslandRowSpacing) {
-            Button {
-                toggleCompletion(for: item.id)
-            } label: {
-                Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(item.isCompleted ? Color.white : Color.secondary)
-                    .frame(width: sevenIslandRowIconWidth, height: rowControlHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(item.isCompleted ? "将\(item.text)标记为未完成" : "将\(item.text)标记为完成")
-
-            if editingID == item.id {
+            if isEditing {
                 TextField("编辑待办", text: $editedText)
                     .textFieldStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .focused($field, equals: .edit(item.id))
                     .onSubmit { finishEdit() }
                     .onExitCommand { finishEdit(save: false) }
                     .task {
                         await Task.yield()
-                        guard !Task.isCancelled, editingID == item.id else { return }
+                        guard !Task.isCancelled, editingID == item.id, timePickerTarget != .edit(item.id) else { return }
                         vm.makePanelKeyForKeyboardInput()
                         field = .edit(item.id)
                     }
+
+                timePickerButton(for: .edit(item.id), selection: $editedScheduledFor)
 
                 Button {
                     finishEdit()
                 } label: {
                     Image(systemName: "checkmark")
+                        .frame(width: 20, height: rowControlHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("保存修改")
                 .accessibilityLabel("保存修改")
             } else {
+                Button {
+                    toggleCompletion(for: item.id)
+                } label: {
+                    Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(item.isCompleted ? Color.white : Color.secondary)
+                        .frame(width: sevenIslandRowIconWidth, height: rowControlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.isCompleted ? "将\(item.text)标记为未完成" : "将\(item.text)标记为完成")
+
                 Button {
                     edit(item)
                 } label: {
@@ -578,48 +584,7 @@ struct TodoView: View {
                 .accessibilityAction(named: Text(isConfirmingDeletion ? "确认删除待办" : "删除待办")) {
                     deleteOrConfirm(item)
                 }
-            }
 
-            HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: rowControlHeight)
-                    .contentShape(Rectangle())
-                    .reorderHandle(for: item.id, in: reorder) { target in
-                        guard isCurrentPresentation, pendingCompletionMoves.isEmpty else { return nil }
-                        let scope = scope
-                        let date = referenceDate
-                        return {
-                            store.move(item.id, onto: target, in: scope.filter, groupedBy: scope.grouping,
-                                       on: date, using: .autoupdatingCurrent)
-                        }
-                    }
-                    .help("拖动排序")
-                    .accessibilityLabel("拖动\(item.text)调整顺序")
-                    .opacity(showsReorderHandle ? 1 : 0)
-                    .allowsHitTesting(showsReorderHandle)
-                    .accessibilityHidden(!showsReorderHandle)
-                    .animation(hoverAnimation, value: showsReorderHandle)
-
-                Color.clear
-                    .frame(width: 26, height: rowControlHeight)
-                    .overlay(alignment: .trailing) {
-                        if showsDeleteButton {
-                            InlineDeleteButton(
-                                itemTitle: item.text,
-                                deleteLabel: "删除待办",
-                                isConfirming: isConfirmingDeletion,
-                                color: .secondary,
-                                action: { deleteOrConfirm(item) }
-                            )
-                            .transition(.opacity)
-                        }
-                    }
-                    .animation(hoverAnimation, value: showsDeleteButton)
-            }
-
-            if editingID != item.id {
                 HStack(spacing: 8) {
                     if let scheduledFor = item.scheduledFor {
                         timestamp(scheduledFor, relativeTo: sectionDate, kind: .scheduled)
@@ -637,8 +602,96 @@ struct TodoView: View {
         }
         .font(.system(size: 12))
         .padding(.horizontal, sevenIslandRowInset)
+        .padding(.trailing, isEditing ? 0 : rowActionButtonWidth + sevenIslandRowSpacing)
         .padding(.vertical, rowVerticalInset)
-        .background(sevenIslandContentBackground, in: RoundedRectangle(cornerRadius: 8))
+        .background(background)
+        .overlay(alignment: .trailing) {
+            if !isEditing {
+                HStack(spacing: 0) {
+                    rowActions(for: item, isConfirmingDeletion: isConfirmingDeletion)
+                        .background(item.hasUnresolvedReminder ? background : Color(white: 0.23))
+                        .offset(x: actionsExpanded ? 0 : rowActionsWidth)
+                        .frame(width: actionsExpanded ? rowActionsWidth : 0, alignment: .trailing)
+                        .clipped()
+                        .contentShape(Rectangle())
+                        .disabled(!actionsExpanded)
+                        .allowsHitTesting(actionsExpanded)
+                        .accessibilityHidden(!actionsExpanded)
+
+                    rowMoreButton(for: item, expanded: actionsExpanded)
+                        .padding(.horizontal, sevenIslandRowInset)
+                        .frame(maxHeight: .infinity)
+                        .background(background)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: actionsExpanded)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func rowMoreButton(for item: TodoItem, expanded: Bool) -> some View {
+        let actionLabel = expanded ? "收起待办操作" : "展开待办操作"
+
+        return Button {
+            todoPendingDeletion = nil
+            expandedActionsID = expanded ? nil : item.id
+        } label: {
+            Image(systemName: "ellipsis")
+                .rotationEffect(.degrees(90))
+                .foregroundStyle(expanded ? Color.primary : Color.secondary)
+                .frame(width: rowActionButtonWidth, height: rowControlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12))
+        .help(actionLabel)
+        .accessibilityLabel(actionLabel)
+    }
+
+    private func rowActions(for item: TodoItem, isConfirmingDeletion: Bool) -> some View {
+        HStack(spacing: rowActionSpacing) {
+            Button {
+                edit(item)
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .foregroundStyle(.secondary)
+                    .frame(width: rowActionButtonWidth, height: rowControlHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("编辑待办")
+            .accessibilityLabel("编辑\(item.text)")
+
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 18, height: rowControlHeight)
+                .contentShape(Rectangle())
+                .reorderHandle(for: item.id, in: reorder) { target in
+                    guard isCurrentPresentation, pendingCompletionMoves.isEmpty else { return nil }
+                    let scope = scope
+                    let date = referenceDate
+                    return {
+                        store.move(item.id, onto: target, in: scope.filter, groupedBy: scope.grouping,
+                                   on: date, using: .autoupdatingCurrent)
+                    }
+                }
+                .help("拖动排序")
+                .accessibilityLabel("拖动\(item.text)调整顺序")
+
+            InlineDeleteButton(
+                itemTitle: item.text,
+                deleteLabel: "删除待办",
+                isConfirming: isConfirmingDeletion,
+                color: .secondary,
+                action: { deleteOrConfirm(item) }
+            )
+            .frame(width: 26, height: rowControlHeight)
+        }
+        .font(.system(size: 12))
+        .frame(width: rowActionsWidth)
+        .frame(maxHeight: .infinity)
     }
 
     private func timestamp(_ date: Date, relativeTo sectionDate: Date, kind: TimestampKind = .creation) -> some View {
@@ -660,7 +713,7 @@ struct TodoView: View {
         referenceDate = date
         newText = ""
         scheduledFor = nil
-        isTimePickerPresented = false
+        timePickerTarget = nil
         todoPendingDeletion = nil
         pendingClear = nil
         if calendarWeek != nil { calendarWeek = nil }
@@ -670,14 +723,18 @@ struct TodoView: View {
     private func edit(_ item: TodoItem) {
         guard editingID != item.id else { return }
         finishEdit()
+        timePickerTarget = nil
         todoPendingDeletion = nil
+        expandedActionsID = nil
         editingID = item.id
         editedText = item.text
+        editedScheduledFor = item.scheduledFor
     }
 
     private func finishEdit(save: Bool = true) {
         guard let id = editingID else { return }
-        if save { store.updateText(editedText, for: id) }
+        if save { store.update(id, text: editedText, scheduledFor: editedScheduledFor) }
+        if timePickerTarget == .edit(id) { timePickerTarget = nil }
         editingID = nil
         if field == .edit(id) { field = nil }
     }
@@ -687,6 +744,7 @@ struct TodoView: View {
             deleteTodos([item.id])
         } else {
             todoPendingDeletion = item.id
+            expandedActionsID = item.id
         }
     }
 
@@ -718,11 +776,100 @@ struct TodoView: View {
     private func deleteTodos(_ ids: Set<UUID>) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
             if let editingID, ids.contains(editingID) { finishEdit(save: false) }
+            if let expandedActionsID, ids.contains(expandedActionsID) { self.expandedActionsID = nil }
             todoPendingDeletion = nil
             if pendingClear?.ids == ids { pendingClear = nil }
             pendingCompletionMoves = pendingCompletionMoves.filter { !ids.contains($0.key) }
             store.delete(ids)
         }
+    }
+}
+
+private struct TodoTimePickerButton: View {
+    @Binding var selection: Date?
+    let isEditing: Bool
+    let isActive: Bool
+    let onOpen: () -> Void
+    let onClose: (Bool) -> Void
+
+    @State private var isPresented = false
+    @State private var daySelection = Date.now
+    @State private var hourSelection = 0
+    @State private var minuteSelection = 0
+
+    private var label: String { isEditing ? "修改待办时间" : "选择待办时间" }
+
+    var body: some View {
+        Button {
+            if !isPresented {
+                let date = selection ?? .now
+                let calendar = Calendar.autoupdatingCurrent
+                daySelection = date
+                hourSelection = calendar.component(.hour, from: date)
+                minuteSelection = calendar.component(.minute, from: date)
+                onOpen()
+            }
+            isPresented.toggle()
+        } label: {
+            Image(systemName: selection == nil ? "clock" : "clock.fill")
+                .foregroundStyle(selection == nil ? Color.secondary : Color.white)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityValue(selection?.formatted(date: .abbreviated, time: .shortened)
+                            ?? (isEditing ? "无约定时间" : "当前时间"))
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            VStack(alignment: .trailing, spacing: 12) {
+                HStack(spacing: 12) {
+                    TodoDayPicker(selection: $daySelection, calendar: .autoupdatingCurrent)
+                        .fixedSize()
+
+                    HStack(spacing: 3) {
+                        TodoTimeWheel(selection: $hourSelection, values: 0..<24, label: "小时")
+                        Text(":")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        TodoTimeWheel(selection: $minuteSelection, values: 0..<60, label: "分钟")
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button(isEditing ? "清除时间" : "现在") { confirm(nil) }
+                    Button("确认", action: confirmSelection)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(12)
+        }
+        .onChange(of: isActive) { _, active in
+            if !active { isPresented = false }
+        }
+        .onChange(of: isPresented) { _, presented in
+            if !presented { onClose(false) }
+        }
+        .onDisappear {
+            if isPresented { onClose(false) }
+        }
+    }
+
+    private func confirmSelection() {
+        let calendar = Calendar.autoupdatingCurrent
+        let date = calendar.date(
+            bySettingHour: hourSelection, minute: minuteSelection,
+            second: 0, of: daySelection, matchingPolicy: .nextTimePreservingSmallerComponents
+        )
+        confirm(date ?? daySelection)
+    }
+
+    private func confirm(_ date: Date?) {
+        guard isPresented else { return }
+        selection = date
+        onClose(true)
+        isPresented = false
     }
 }
 
@@ -841,45 +988,38 @@ private struct TodoDayPicker: NSViewRepresentable {
     }
 }
 
-private struct TodoTimeWheel: View {
+struct TodoTimeWheel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: Int
     let values: Range<Int>
     let label: String
 
-    private let rowHeight: CGFloat = 24
+    private let columnWidth: CGFloat = 34
 
     var body: some View {
-        let scrollSelection = Binding<Int?>(get: { selection }, set: { value in
-            if let value { selection = value }
-        })
-
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(values, id: \.self) { value in
-                    Button {
-                        selection = value
-                    } label: {
-                        Text(value, format: .number.precision(.integerLength(2)))
-                            .foregroundStyle(value == selection ? Color.primary : Color.secondary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: rowHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+        let rowHeight = TodoTimeWheelInputView.rowHeight
+        let rows = TodoTimeWheelInputView.rowOffsets
+        VStack(spacing: 0) {
+            ForEach(values, id: \.self) { value in
+                Text(value, format: .number.precision(.integerLength(2)))
+                    .foregroundStyle(value == selection ? Color.primary : Color.secondary)
+                    .frame(width: columnWidth, height: rowHeight)
             }
-            .scrollTargetLayout()
         }
-        .scrollIndicators(.hidden)
-        .contentMargins(.vertical, rowHeight * 2, for: .scrollContent)
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: scrollSelection, anchor: .center)
         .font(.system(size: 13, weight: .medium).monospacedDigit())
-        .frame(width: 34, height: rowHeight * 5)
+        .fixedSize(horizontal: false, vertical: true)
+        .offset(y: CGFloat(values.lowerBound - selection - rows.lowerBound) * rowHeight)
+        .frame(width: columnWidth, height: CGFloat(rows.count) * rowHeight, alignment: .top)
+        .clipped()
         .background {
             RoundedRectangle(cornerRadius: 5)
                 .fill(.primary.opacity(0.08))
                 .frame(height: rowHeight)
+        }
+        .overlay {
+            TodoTimeWheelInput(selection: $selection, values: values,
+                               clickAnimation: reduceMotion ? nil : .easeOut(duration: 0.2))
+                .accessibilityHidden(true)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
@@ -891,6 +1031,62 @@ private struct TodoTimeWheel: View {
             @unknown default: break
             }
         }
+    }
+}
+
+private struct TodoTimeWheelInput: NSViewRepresentable {
+    @Binding var selection: Int
+    let values: Range<Int>
+    let clickAnimation: Animation?
+
+    func makeNSView(context: Context) -> TodoTimeWheelInputView {
+        TodoTimeWheelInputView()
+    }
+
+    func updateNSView(_ view: TodoTimeWheelInputView, context: Context) {
+        view.selection = $selection
+        view.values = values
+        view.clickAnimation = clickAnimation
+    }
+}
+
+final class TodoTimeWheelInputView: NSView {
+    static let rowHeight: CGFloat = 24
+    static let rowOffsets = -2...2
+
+    var selection: Binding<Int> = .constant(0)
+    var values = 0..<24
+    var clickAnimation: Animation?
+    private var scrollRemainder: CGFloat = 0
+
+    override var isFlipped: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point) else { return }
+        let row = Int((point.y - bounds.minY) / Self.rowHeight)
+        let value = selection.wrappedValue + Self.rowOffsets.lowerBound + row
+        guard values.contains(value), value != selection.wrappedValue else { return }
+        selection.animation(clickAnimation).wrappedValue = value
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began || event.phase == .cancelled { scrollRemainder = 0 }
+        let delta = event.scrollingDeltaY
+        guard delta != 0 else { return }
+
+        let steps: Int
+        if event.hasPreciseScrollingDeltas {
+            scrollRemainder -= delta
+            steps = Int(scrollRemainder / Self.rowHeight)
+            scrollRemainder -= CGFloat(steps) * Self.rowHeight
+        } else {
+            steps = delta < 0 ? 1 : -1
+        }
+        guard steps != 0 else { return }
+        selection.wrappedValue = min(max(selection.wrappedValue + steps, values.lowerBound), values.upperBound - 1)
     }
 }
 
@@ -1043,18 +1239,18 @@ private struct TodoRow<Content: View>: View, Equatable {
     let item: TodoItem
     let sectionDate: Date
     let isEditing: Bool
+    let isTimePickerActive: Bool
     let isConfirmingDeletion: Bool
-    @State private var isHovered = false
-    @ViewBuilder let content: (Bool) -> Content
+    let actionsExpanded: Bool
+    @ViewBuilder let content: () -> Content
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item && lhs.sectionDate == rhs.sectionDate && lhs.isEditing == rhs.isEditing
-            && lhs.isConfirmingDeletion == rhs.isConfirmingDeletion
+            && lhs.isTimePickerActive == rhs.isTimePickerActive && lhs.isConfirmingDeletion == rhs.isConfirmingDeletion
+            && lhs.actionsExpanded == rhs.actionsExpanded
     }
 
     var body: some View {
-        content(isHovered)
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
+        content().contentShape(Rectangle())
     }
 }

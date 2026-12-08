@@ -91,6 +91,10 @@ final class NotchWindowManager {
         viewModel(at: pointer)?.toggleTabFromShortcut(tab)
     }
 
+    func showTodoReminder(for item: TodoItem, at pointer: CGPoint) -> Bool {
+        viewModel(at: pointer)?.showTodoReminder(for: item) ?? false
+    }
+
     private func viewModel(at pointer: CGPoint) -> BoringViewModel? {
         if let panel = singlePanel, panel.viewModel.display != nil {
             return panel.viewModel

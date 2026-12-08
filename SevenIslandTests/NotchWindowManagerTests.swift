@@ -12,8 +12,44 @@ enum NotchWindowManagerTests {
         testSinglePanelFollowsPreferredDisplay()
         testModeSwitchAndLockScreen()
         testTabShortcuts()
+        testTodoReminder()
         testCustomTabLayout()
         print("NotchWindowManagerTests passed")
+    }
+
+    private static func testTodoReminder() {
+        let coordinator = BoringViewCoordinator.shared
+        let previousTab = coordinator.currentView
+        let previousScope = coordinator.todoListScope
+        defer {
+            coordinator.currentView = previousTab
+            coordinator.todoListScope = previousScope
+        }
+
+        let fixture = Fixture()
+        fixture.reconcile([display("laptop", x: 0), display("external", x: 1440)], mode: .allDisplays)
+        let laptop = fixture.windows[0].viewModel
+        let external = fixture.windows[1].viewModel
+        let pointer = CGPoint(x: 1500, y: 500)
+        let first = TodoItem(id: UUID(), text: "提醒", createdAt: .now, completedAt: nil)
+        let second = TodoItem(id: UUID(), text: "下一条提醒", createdAt: .now, completedAt: nil)
+        coordinator.currentView = .music
+        coordinator.todoListScope = TodoListScope(filter: .all, grouping: .completion)
+
+        expect(fixture.manager.showTodoReminder(for: first, at: pointer), "routes the reminder to the active display")
+        expect(external.notchState == .open && laptop.notchState == .closed,
+               "expands the panel on the pointer display")
+        expect(coordinator.currentView == .todo && coordinator.todoListScope == TodoListScope(),
+               "shows the active todo list even if the previous filter shows completed items")
+        expect(external.todoReminderID == first.id, "passes the due item to the view")
+        expect(!external.isTextInputFocused, "reminders do not request keyboard focus")
+        expect(!fixture.manager.showTodoReminder(for: second, at: pointer), "waits for the current reminder to finish")
+
+        external.clearTodoReminder()
+        expect(fixture.manager.showTodoReminder(for: second, at: pointer), "accepts the next reminder on an open panel")
+        expect(external.notchState == .open && external.todoReminderID == second.id,
+               "reminding on an already open todo panel keeps it open")
+        expect(external.dismissFromEscape() && external.todoReminderID == nil, "dismissing clears the current reminder")
     }
 
     private static func testCustomTabLayout() {
