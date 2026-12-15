@@ -146,7 +146,7 @@ final class LXMusicController: MediaControllerProtocol {
 
     @MainActor
     private func publish(_ state: PlaybackState) {
-        if state != playbackState || state.playbackRate != playbackState.playbackRate || state.volume != playbackState.volume {
+        if state != playbackState || state.volume != playbackState.volume {
             playbackState = state
         }
     }
@@ -188,11 +188,11 @@ struct LXMusicLyrics: Equatable, Sendable {
 
     var timeline: DesktopLyricsCache.Entry? {
         guard let lrc else { return nil }
-        let lineOffset = LyricsDisplayText.lxMusicOffset(lrc) ?? 0
+        let lineOffset = LyricsDisplayText.lrcOffset(lrc) ?? 0
         guard let lineTimeline = DesktopPlayerLyrics.lrcTimeline(lrc, offset: lineOffset) else { return nil }
         // LX Music publishes track metadata before replacing its enhanced lyrics.
         guard let wordTimed,
-              let timeline = LyricsDisplayText.lxMusicTimeline(wordTimed, offset: LyricsDisplayText.lxMusicOffset(wordTimed) ?? lineOffset),
+              let timeline = LyricsDisplayText.lxMusicTimeline(wordTimed, offset: LyricsDisplayText.lrcOffset(wordTimed) ?? lineOffset),
               LyricsDisplayText.matchesPlaybackTimeline(timeline.syncedLines, reference: lineTimeline.syncedLines) else {
             return lineTimeline
         }

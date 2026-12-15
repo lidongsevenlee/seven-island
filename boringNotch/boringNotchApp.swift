@@ -22,8 +22,13 @@ struct DynamicNotchApp: App {
     let updaterController: SPUStandardUpdaterController
 
     init() {
+        #if DEBUG
+        let startUpdater = false
+        #else
+        let startUpdater = true
+        #endif
         updaterController = SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: SoftwareUpdateFeed.shared, userDriverDelegate: nil)
+            startingUpdater: startUpdater, updaterDelegate: SoftwareUpdateFeed.shared, userDriverDelegate: nil)
 
         // Initialize the settings window controller with the updater controller
         SettingsWindowController.shared.setUpdaterController(updaterController)
@@ -40,7 +45,9 @@ struct DynamicNotchApp: App {
             Button("区域截图") {
                 appDelegate.startScreenshotFromMenu()
             }
+            #if !DEBUG
             CheckForUpdatesView(updater: updaterController.updater)
+            #endif
             Divider()
             Button("重启") {
                 ApplicationRelauncher.restart()
@@ -61,7 +68,17 @@ struct DynamicNotchApp: App {
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
-    private let notchWindows = NotchWindowManager { BoringNotchSkyLightWindow(viewModel: $0) }
+    private let notchWindows = NotchWindowManager { model in
+        #if DEBUG
+        if CommandLine.arguments.contains("--preview-lyrics"),
+           let frame = model.display?.frame, frame.height > frame.width,
+           BoringViewCoordinator.shared.currentView == .music {
+            model.open()
+            model.isPinnedOpen = true
+        }
+        #endif
+        return BoringNotchSkyLightWindow(viewModel: model)
+    }
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     var whatsNewWindow: NSWindow?
     var timer: Timer?

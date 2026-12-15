@@ -744,6 +744,33 @@ struct HUD: View {
     }
 }
 
+private struct CurrentLyricsStatus: View {
+    @ObservedObject private var player = MusicManager.shared
+
+    var body: some View {
+        if let timeline = player.lyricTimeline, let source = player.lyricsSource {
+            let name = switch source {
+            case .appleMusicOfficial: "Apple Music"
+            case .desktopPlayer: "播放器"
+            case .web: "在线歌词"
+            }
+            let lines = timeline.rows.count
+            let timed = timeline.timingCoverage.lines
+            Group {
+                if lines == 0 {
+                    Text("当前歌曲 · \(name) · 纯文本")
+                } else if timed == 0 {
+                    Text("当前歌曲 · \(name) · 逐行同步")
+                } else {
+                    Text("当前歌曲 · \(name) · \(timed) / \(lines) 行有字词时间")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct Media: View {
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
@@ -755,6 +782,7 @@ struct Media: View {
     @Default(.enableLyrics) var enableLyrics
     @Default(.appleMusicLyricsCacheBookmark) private var appleMusicLyricsCacheBookmark
     @State private var lyricsCacheError: String?
+    @State private var lyricsCacheIssue: AppleMusicCachedLyrics.AccessIssue?
     @State private var systemPlaybackUnavailable = MusicManager.shared.isSystemPlaybackUnavailable
 
     var body: some View {
@@ -840,6 +868,10 @@ struct Media: View {
             
             Section {
                 MusicSlotConfigurationView()
+                Defaults.Toggle(key: .enableMusicSpectrum) {
+                    Text("显示实时频谱")
+                    Text("使用系统音频录制权限分析播放器声音。关闭后仍可同步歌词。")
+                }
                 Defaults.Toggle(key: .enableLyrics) {
                     HStack {
                         Text("在音乐中显示歌词")
@@ -850,10 +882,17 @@ struct Media: View {
                     MusicManager.shared.refreshLyricsForCurrentTrack()
                 }
                 if enableLyrics {
+                    CurrentLyricsStatus()
                     Button(appleMusicLyricsCacheBookmark == nil ? "授权读取 Apple Music 歌词缓存…" : "重新授权 Apple Music 歌词缓存…") {
                         DispatchQueue.main.async {
                             selectLyricsCache()
                         }
+                    }
+                    .task(id: appleMusicLyricsCacheBookmark) {
+                        lyricsCacheIssue = nil
+                        guard let bookmark = appleMusicLyricsCacheBookmark else { return }
+                        let issue = await AppleMusicCachedLyrics.accessIssue(for: bookmark)
+                        if !Task.isCancelled { lyricsCacheIssue = issue }
                     }
                     if appleMusicLyricsCacheBookmark != nil {
                         Button("移除歌词缓存授权") {
@@ -861,10 +900,10 @@ struct Media: View {
                             lyricsCacheError = nil
                         }
                     }
-                    if let lyricsCacheError {
-                        Text(lyricsCacheError)
+                    if let message = lyricsCacheError ?? lyricsCacheIssue?.message {
+                        Text(message)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.orange)
                     }
                 }
             } header: {
@@ -897,7 +936,13 @@ struct Media: View {
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                appleMusicLyricsCacheBookmark = try AppleMusicCachedLyrics.makeBookmark(for: url)
+                let bookmark = try AppleMusicCachedLyrics.makeBookmark(for: url)
+                if bookmark == appleMusicLyricsCacheBookmark {
+                    MusicManager.shared.refreshLyricsForCurrentTrack()
+                    Task { lyricsCacheIssue = await AppleMusicCachedLyrics.accessIssue(for: bookmark) }
+                } else {
+                    appleMusicLyricsCacheBookmark = bookmark
+                }
                 lyricsCacheError = nil
             } catch {
                 lyricsCacheError = "无法保存目录授权。请选择 ~/Library/Caches/com.apple.Music。"
@@ -941,7 +986,12 @@ struct About: View {
                     Text("版本信息")
                 }
 
+                #if DEBUG
+                Text("本地调试版 · 通过项目构建更新")
+                    .foregroundStyle(.secondary)
+                #else
                 UpdaterSettingsView(updater: updaterController.updater)
+                #endif
 
                 HStack(spacing: 30) {
                     Spacer(minLength: 0)
@@ -979,7 +1029,9 @@ struct About: View {
             //                openWindow(id: "onboarding")
             //            }
             //            .controlSize(.extraLarge)
+            #if !DEBUG
             CheckForUpdatesView(updater: updaterController.updater)
+            #endif
         }
         .navigationTitle("关于")
     }

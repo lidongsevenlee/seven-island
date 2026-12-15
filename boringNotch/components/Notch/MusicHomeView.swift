@@ -24,6 +24,7 @@ struct AlbumArtSizePreferenceKey: PreferenceKey {
 struct MusicPlayerView: View {
     @EnvironmentObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
+    @Binding var seekPreview: Double?
 
     var body: some View {
         HStack {
@@ -34,7 +35,7 @@ struct MusicPlayerView: View {
                         Color.clear.preference(key: AlbumArtSizePreferenceKey.self, value: geometry.size)
                     }
                 }
-            MusicControlsView().drawingGroup().compositingGroup()
+            MusicControlsView(seekPreview: $seekPreview).drawingGroup().compositingGroup()
         }
     }
 }
@@ -126,13 +127,15 @@ struct AlbumArtView: View {
 
 struct MusicControlsView: View {
     @ObservedObject var musicManager = MusicManager.shared
-        @EnvironmentObject var vm: BoringViewModel
-        @ObservedObject var webcamManager = WebcamManager.shared
+    @EnvironmentObject var vm: BoringViewModel
+    @ObservedObject var webcamManager = WebcamManager.shared
+    @Binding var seekPreview: Double?
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
+    @Default(.enableMusicSpectrum) private var enableMusicSpectrum
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -147,34 +150,43 @@ struct MusicControlsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 songInfo(width: geo.size.width)
                 musicSlider
-                MusicBarsView(
-                    isPlaying: musicManager.isPlaying,
-                    color: Defaults[.playerColorTinting]
-                        ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.8)
-                        : .white
-                )
-                .frame(maxHeight: MusicSpectrumBar.peakCeiling + 3)
+                if enableMusicSpectrum {
+                    MusicBarsView(
+                        isPlaying: musicManager.isPlaying,
+                        color: Defaults[.playerColorTinting]
+                            ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.8)
+                            : .white
+                    )
+                    .frame(maxHeight: MusicSpectrumBar.peakCeiling + 3)
+                }
             }
         }
         .padding(.top, 6)
         .padding(.leading, 5)
     }
 
+    @ViewBuilder
     private func songInfo(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MarqueeText(
-                $musicManager.songTitle, font: .headline, nsFont: .headline, textColor: .white,
-                frameWidth: width)
-            MarqueeText(
-                $musicManager.artistName,
-                font: .headline,
-                nsFont: .headline,
-                textColor: Defaults[.playerColorTinting]
-                    ? Color(nsColor: musicManager.avgColor)
-                        .ensureMinimumBrightness(factor: 0.6) : .gray,
-                frameWidth: width
-            )
-            .fontWeight(.medium)
+        if musicManager.songTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text("没有正在播放的歌曲")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                MarqueeText(
+                    $musicManager.songTitle, font: .headline, nsFont: .headline, textColor: .white,
+                    frameWidth: width)
+                MarqueeText(
+                    $musicManager.artistName,
+                    font: .headline,
+                    nsFont: .headline,
+                    textColor: Defaults[.playerColorTinting]
+                        ? Color(nsColor: musicManager.avgColor)
+                            .ensureMinimumBrightness(factor: 0.6) : .gray,
+                    frameWidth: width
+                )
+                .fontWeight(.medium)
+            }
         }
     }
 
@@ -182,15 +194,13 @@ struct MusicControlsView: View {
         TimelineView(.animation(minimumInterval: musicManager.playbackRate > 0 ? 0.1 : nil)) { timeline in
             MusicSliderView(
                 sliderValue: $sliderValue,
+                seekPreview: $seekPreview,
                 duration: $musicManager.songDuration,
                 lastDragged: $lastDragged,
                 color: musicManager.avgColor,
                 dragging: $dragging,
                 currentDate: timeline.date,
-                timestampDate: musicManager.timestampDate,
-                elapsedTime: musicManager.elapsedTime,
-                playbackRate: musicManager.playbackRate,
-                isPlaying: musicManager.isPlaying,
+                clock: musicManager.playbackClock,
                 allowsSeeking: musicManager.supportsSeeking
             ) { newValue in
                 MusicManager.shared.seek(to: newValue)
@@ -410,134 +420,178 @@ struct VolumeControlView: View {
 
 struct MusicLyricsDisplayView: View {
     @ObservedObject var musicManager = MusicManager.shared
+    let seekPreview: Double?
 
     var body: some View {
         Group {
-            if !musicManager.syncedLyrics.isEmpty {
-                SyncedLyricsScrollView()
+            if let timeline = musicManager.lyricTimeline, !timeline.rows.isEmpty {
+                SyncedLyricsScrollView(timeline: timeline, clock: musicManager.playbackClock.previewing(seekPreview),
+                                       highlight: karaokeHighlightColor)
             } else {
                 PlainLyricsScrollView(lines: LyricsDisplayText.lines(fromPlainLyrics: musicManager.currentLyrics))
             }
         }
     }
+
+    private var karaokeHighlightColor: CGColor {
+        guard Defaults[.playerColorTinting] else { return CGColor.white }
+        let tint = Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.85)
+        return NSColor(tint).blended(withFraction: 0.45, of: .white)?.cgColor ?? CGColor.white
+    }
 }
 
 // MARK: - Synced lyrics
 
-private struct SyncedLyricsScrollView: View {
-    @ObservedObject private var musicManager = MusicManager.shared
-    @State private var scrollTarget: Int?
+struct SyncedLyricsScrollView: View {
+    let timeline: LyricTimeline
+    let clock: PlaybackClock
+    let highlight: CGColor
 
     var body: some View {
-        ScrollViewReader { proxy in
-            GeometryReader { viewport in
-                ScrollView(.vertical, showsIndicators: false) {
-                    TimelineView(.animation(minimumInterval: 0.05, paused: !musicManager.isPlaying)) { timeline in
-                        let elapsed = musicManager.estimatedPlaybackPosition(at: timeline.date)
-                        let currentIdx = LyricsDisplayText.currentSyncedIndex(
-                            from: musicManager.syncedLyrics, elapsed: elapsed) ?? 0
-                        let highlightColor = karaokeHighlightColor
-
-                        LazyVStack(alignment: .center, spacing: 8) {
-                            ForEach(
-                                Array(musicManager.syncedLyrics.enumerated()),
-                                id: \.offset
-                            ) { index, line in
-                                KaraokeLineView(
-                                    text: line.text,
-                                    index: index,
-                                    currentIndex: currentIdx,
-                                    elapsed: elapsed,
-                                    syncedLyrics: musicManager.syncedLyrics,
-                                    characterTimings: musicManager.syncedLyricCharacterTimings,
-                                    highlightColor: highlightColor
-                                )
-                                .id(index)
-                            }
-                        }
-                        // Give the first and last lines room to reach the center.
-                        .padding(.vertical, viewport.size.height / 2)
-                        .frame(maxWidth: .infinity)
-                        .onChange(of: currentIdx, initial: true) { _, newIdx in
-                            scrollTarget = newIdx
-                        }
-                    }
-                }
-            }
-            .onChange(of: scrollTarget) { _, target in
-                guard let target else { return }
-                withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
-                    proxy.scrollTo(target, anchor: .center)
-                }
-            }
+        GeometryReader { viewport in
+            LyricPanel(timeline: timeline, size: viewport.size, clock: clock, highlight: highlight)
+                .id(viewport.size.width)
+                .id(timeline.id)
+                .mask(LinearGradient(stops: [
+                    .init(color: .clear, location: 0), .init(color: .white, location: 0.15),
+                    .init(color: .white, location: 0.85), .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom))
         }
-    }
-
-    private var karaokeHighlightColor: Color {
-        Defaults[.playerColorTinting]
-            ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.85)
-            : .white
     }
 }
 
-// MARK: - Karaoke line: dim base + bright progress mask
+private struct LyricPanel: View {
+    @StateObject private var layout: LyricPanelLayout
+    @State private var browsingCenter: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let size: CGSize
+    let clock: PlaybackClock
+    let highlight: CGColor
 
-private struct KaraokeLineView: View {
-    let text: String
-    let index: Int
-    let currentIndex: Int
-    let elapsed: Double
-    let syncedLyrics: [(time: Double, text: String)]
-    let characterTimings: [[LyricsDisplayText.CharacterTiming]]
-    let highlightColor: Color
-
-    private var isCurrent: Bool {
-        index == currentIndex && syncedLyrics.indices.contains(index) && elapsed >= syncedLyrics[index].time
-    }
-
-    /// 0…1 progress of the current line (0 for non-current lines).
-    private var progress: Double {
-        guard isCurrent else { return 0 }
-        return LyricsDisplayText.activeLineProgress(
-            from: syncedLyrics,
-            characterTimings: characterTimings,
-            elapsed: elapsed
-        ) ?? 1
+    init(timeline: LyricTimeline, size: CGSize, clock: PlaybackClock, highlight: CGColor) {
+        _layout = StateObject(wrappedValue: LyricPanelLayout(timeline: timeline, width: size.width))
+        self.size = size
+        self.clock = clock
+        self.highlight = highlight
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            Text(text.isEmpty ? " " : text)
-                .foregroundStyle(.white.opacity(isCurrent ? 0.55 : 0.40))
-                .opacity(text.isEmpty ? 0 : 1)
-
-            if isCurrent {
-                Text(text.isEmpty ? " " : text)
-                    .foregroundStyle(highlightColor)
-                    .mask(alignment: .leading) {
-                        GeometryReader { geo in
-                            Rectangle()
-                                .frame(width: max(0, geo.size.width * progress))
-                        }
-                    }
-                    .opacity(text.isEmpty ? 0 : 1)
-                    .accessibilityHidden(true)
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: clock.rate <= 0)) { tick in
+            let time = clock.position(at: tick.date)
+            let frame = layout.frame(at: time, reduceMotion: reduceMotion)
+            let center = browsingCenter ?? frame.center
+            let visible = layout.visibleItems(center: center, height: size.height)
+            ZStack {
+                ForEach(visible) { item in
+                    let emphasis = layout.emphasis(of: item, frame: frame, time: time, reduceMotion: reduceMotion)
+                    let y = browsingCenter.map { item.center - $0 } ?? layout.offset(of: item, frame: frame)
+                    content(item, time: time, emphasis: emphasis, offset: y, active: frame.focus.active)
+                        .frame(width: size.width, height: item.height)
+                        .offset(y: y - size.height * 0.055)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .onChange(of: frame.focus.target) { browsingCenter = nil }
+            #if DEBUG
+            .onChange(of: frame.to) { trace("scroll", index: frame.to, sample: time) }
+            .onChange(of: frame.focus.target) {
+                if let item = layout.items.first(where: { $0.target == frame.focus.target }) {
+                    trace("onset", index: item.id, sample: time)
+                }
+            }
+            #endif
+            .transaction { $0.animation = nil }
+        }
+        .overlay {
+            LyricScrollInput { delta in
+                guard let first = layout.items.first, let last = layout.items.last else { return }
+                let y = browsingCenter ?? layout.frame(at: clock.position(at: .now), reduceMotion: reduceMotion).center
+                browsingCenter = min(last.center, max(first.center, y - delta))
             }
         }
-        .font(lyricFont)
-        .fontWeight(isCurrent ? .semibold : .regular)
-        .lineLimit(2)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .animation(.easeInOut(duration: 0.28), value: isCurrent)
     }
 
-    private var lyricFont: Font {
-        let isPersian = LyricsDisplayText.containsPersianScript(text)
-        if !isCurrent && !isPersian { return .subheadline }
-        let size = NSFont.preferredFont(forTextStyle: .subheadline).pointSize + (isCurrent ? 4 : 0)
-        return isPersian ? .custom("Vazirmatn-Regular", size: size) : .system(size: size)
+    #if DEBUG
+    private func trace(_ event: String, index: Int, sample: Double) {
+        guard CommandLine.arguments.contains("--preview-lyrics"), layout.items.indices.contains(index) else { return }
+        let start = layout.items[index].start
+        let now = clock.position(at: .now)
+        NotchDiagnostics.logger.notice("""
+            lyricEvent=\(event, privacy: .public) start=\(start, privacy: .public) \
+            sample=\(sample, privacy: .public) now=\(now, privacy: .public) rate=\(clock.rate, privacy: .public)
+            """)
     }
+    #endif
+
+    @ViewBuilder
+    private func content(_ item: LyricPanelLayout.Item, time: Double, emphasis: Double, offset: CGFloat, active: Int?) -> some View {
+        switch item.target {
+        case .gap(let next):
+            if let gap = layout.timeline.gaps[next] {
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { dot in
+                        Circle().fill(.white).frame(width: 5, height: 5)
+                            .opacity(reduceMotion ? 0.7 : gap.brightness(dot: dot, at: time))
+                    }
+                }
+                .opacity(emphasis)
+                .accessibilityHidden(true)
+            }
+        case .line(let index):
+            let row = layout.timeline.rows[index]
+            let timed = !row.cues.isEmpty
+            let distance = min(1, abs(offset) / max(1, size.height * 0.55))
+            let fade = 1 - distance * distance * 0.68
+            let unsung = timed ? min(1, max(0, 1 - (time - row.start) / 0.30)) : 0
+            let resting = (0.49 + 0.37 * unsung) * fade
+            let blur = (1 - emphasis) * (0.53 + 1.56 * distance)
+            LyricInk(layout: item.layout, time: item.layout?.sampleTime(at: time),
+                     highlight: highlight, reduceMotion: reduceMotion)
+            .equatable()
+            .frame(width: size.width, height: item.height)
+            .blur(radius: reduceMotion ? 0 : blur)
+            .drawingGroup()
+            .opacity(resting + (1 - resting) * emphasis)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(row.text))
+            .accessibilityAddTraits(active == index ? .isSelected : [])
+        }
+    }
+}
+
+private struct LyricInk: View, Equatable {
+    let layout: LyricLineLayout?
+    let time: Double?
+    let highlight: CGColor
+    let reduceMotion: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.layout === rhs.layout && lhs.time == rhs.time &&
+            lhs.highlight == rhs.highlight && lhs.reduceMotion == rhs.reduceMotion
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            context.withCGContext {
+                layout?.draw(in: $0, at: time, highlight: highlight, reduceMotion: reduceMotion)
+            }
+        }
+    }
+}
+
+private struct LyricScrollInput: NSViewRepresentable {
+    let scroll: (CGFloat) -> Void
+
+    final class InputView: NSView {
+        var scroll: ((CGFloat) -> Void)?
+        override func scrollWheel(with event: NSEvent) {
+            scroll?(event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 12))
+        }
+    }
+
+    func makeNSView(context: Context) -> InputView { InputView() }
+    func updateNSView(_ view: InputView, context: Context) { view.scroll = scroll }
 }
 
 // MARK: - Plain lyrics (no timestamps): static scroll
@@ -607,6 +661,7 @@ struct MusicHomeView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @Default(.enableLyrics) var enableLyrics
     @State private var albumArtHeight: CGFloat = 0
+    @State private var seekPreview: Double?
     private let lyricsPanelSpacing: CGFloat = 12
     let albumArtNamespace: Namespace.ID
 
@@ -627,7 +682,8 @@ struct MusicHomeView: View {
     private var mainContent: some View {
         HStack(alignment: .top, spacing: (shouldShowCamera && Defaults[.showCalendar]) ? 10 : 15) {
             HStack(alignment: .center, spacing: 0) {
-                MusicPlayerView(albumArtNamespace: albumArtNamespace)
+                MusicPlayerView(albumArtNamespace: albumArtNamespace, seekPreview: $seekPreview)
+                    .onChange(of: musicManager.songTitle) { seekPreview = nil }
                     .onPreferenceChange(AlbumArtSizePreferenceKey.self) { size in
                         guard size.height > 0 else { return }
                         albumArtHeight = size.height
@@ -664,7 +720,7 @@ struct MusicHomeView: View {
     }
 
     private var usesAppleMusicLyricsPage: Bool {
-        musicManager.lyricsSource == .appleMusicOfficial && musicManager.syncedLyrics.isEmpty &&
+        musicManager.lyricsSource == .appleMusicOfficial && musicManager.lyricTimeline?.rows.isEmpty == true &&
             !musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -694,7 +750,7 @@ struct MusicHomeView: View {
         if usesAppleMusicLyricsPage {
             AppleMusicLyricsPageView()
         } else {
-            MusicLyricsDisplayView()
+            MusicLyricsDisplayView(seekPreview: seekPreview)
         }
     }
 
@@ -705,15 +761,13 @@ struct MusicHomeView: View {
 
 struct MusicSliderView: View {
     @Binding var sliderValue: Double
+    @Binding var seekPreview: Double?
     @Binding var duration: Double
     @Binding var lastDragged: Date
     var color: NSColor
     @Binding var dragging: Bool
     let currentDate: Date
-    let timestampDate: Date
-    let elapsedTime: Double
-    let playbackRate: Double
-    let isPlaying: Bool
+    let clock: PlaybackClock
     let allowsSeeking: Bool
     var onValueChange: (Double) -> Void
 
@@ -728,7 +782,8 @@ struct MusicSliderView: View {
                     : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
                 dragging: $dragging,
                 lastDragged: $lastDragged,
-                onValueChange: onValueChange
+                onValueChange: onValueChange,
+                onDragChange: { seekPreview = $0 }
             )
             .frame(height: 10, alignment: .center)
             .allowsHitTesting(allowsSeeking)
@@ -745,13 +800,29 @@ struct MusicSliderView: View {
             )
             .font(.caption)
         }
-        .onChange(of: currentDate) {
-           guard !dragging, timestampDate.timeIntervalSince(lastDragged) > -1 else { return }
-            sliderValue = MusicManager.shared.estimatedPlaybackPosition(at: currentDate)
+        .onChange(of: currentDate, initial: true) {
+            guard !dragging, seekPreview == nil else { return }
+            sliderValue = clock.position(at: currentDate)
         }
+        .onChange(of: clock) {
+            guard !dragging, clock.timestamp >= lastDragged else { return }
+            seekPreview = nil
+            sliderValue = clock.position(at: .now)
+        }
+        .task(id: lastDragged) {
+            // Hold the released position until the player replies. A failed seek returns to playback.
+            guard lastDragged != .distantPast else { return }
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            if !dragging, seekPreview != nil {
+                seekPreview = nil
+                sliderValue = clock.position(at: .now)
+            }
+        }
+        .onDisappear { seekPreview = nil }
         .onChange(of: allowsSeeking) {
             guard !allowsSeeking else { return }
             dragging = false
+            seekPreview = nil
             lastDragged = .distantPast
         }
     }

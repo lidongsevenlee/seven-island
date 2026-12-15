@@ -54,6 +54,7 @@ struct ContentView: View {
     @Namespace var albumArtNamespace
 
     @Default(.useMusicVisualizer) var useMusicVisualizer
+    @Default(.enableMusicSpectrum) private var enableMusicSpectrum
 
     @Default(.showNotHumanFace) var showNotHumanFace
 
@@ -114,12 +115,15 @@ struct ContentView: View {
     }
 
     private var musicSpectrumSource: String? {
-        guard musicManager.isPlaying, !reduceMotion else { return nil }
         let showsMusic = vm.notchState == .open && coordinator.currentView == .music && !coordinator.firstLaunch
         let showsCompactSpectrum = shouldShowMusicLiveActivity && useMusicVisualizer
             && !shouldShowInlineHUD && !coordinator.helloAnimationRunning
             && vm.effectiveClosedNotchHeight > 12
-        return showsMusic || showsCompactSpectrum ? musicManager.bundleIdentifier : nil
+        return MusicAudioSpectrum.captureSource(
+            player: musicManager.bundleIdentifier, enabled: enableMusicSpectrum,
+            isPlaying: musicManager.isPlaying, reduceMotion: reduceMotion,
+            showsPanel: showsMusic, showsCompactSpectrum: showsCompactSpectrum
+        )
     }
 
     var body: some View {
@@ -479,7 +483,11 @@ struct ContentView: View {
                 )
 
             HStack {
-                if useMusicVisualizer {
+                if useMusicVisualizer && !enableMusicSpectrum {
+                    Image(systemName: musicManager.isPlaying ? "music.note" : "pause.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if useMusicVisualizer {
                     Rectangle()
                         .fill(
                             Defaults[.coloredSpectrogram]

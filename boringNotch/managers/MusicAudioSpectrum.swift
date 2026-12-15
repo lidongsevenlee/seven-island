@@ -32,6 +32,14 @@ final class MusicAudioSpectrum: ObservableObject {
         }
     }
 
+    nonisolated static func captureSource(
+        player: String?, enabled: Bool, isPlaying: Bool, reduceMotion: Bool,
+        showsPanel: Bool, showsCompactSpectrum: Bool
+    ) -> String? {
+        guard enabled, isPlaying, !reduceMotion, showsPanel || showsCompactSpectrum else { return nil }
+        return player
+    }
+
     func setSource(_ bundleIdentifier: String?, for client: UUID) {
         clients[client] = bundleIdentifier?.isEmpty == false ? bundleIdentifier : nil
         reconcile()

@@ -17,13 +17,14 @@ The script always builds first, then acts based on the mode argument:
 ```bash
 ./script/build_and_run.sh              # default: build + launch app
 ./script/build_and_run.sh run          # build + launch app
-./script/build_and_run.sh --verify     # build + launch + wait 5s + confirm process alive
+./script/build_and_run.sh --build      # build and verify signatures, keep running apps open
+./script/build_and_run.sh --verify     # build, launch and verify both mapped Debug binaries
 ./script/build_and_run.sh --debug      # build + launch under LLDB
 ./script/build_and_run.sh --logs       # build + launch + stream logs by process name
 ./script/build_and_run.sh --telemetry  # build + launch + stream logs by subsystem ID
 ```
 
-The script builds with `CODE_SIGNING_ALLOWED=NO` (ad-hoc signing) and places derived data at `build/DerivedData`. The built app is at `build/DerivedData/Build/Products/Debug/Seven Island.app`.
+The script checks the app, Debug library and XPC helper signatures before launch. Configure a stable local signing identity in `DebugSigning.local.xcconfig` as described in README.md. The app is at `build/DebugDerivedData/Build/Products/Debug/Seven Island.app`. Set `SEVEN_ISLAND_DERIVED_DATA` for an isolated build and its module tests. Cached packages live in `build/DerivedData/SourcePackages`.
 
 **Sandbox requirement:** When running this script from Claude Code's Bash tool, you must use `dangerouslyDisableSandbox: true` — the default sandbox blocks SPM package resolution during the xcodebuild step.
 
@@ -31,7 +32,7 @@ The script builds with `CODE_SIGNING_ALLOWED=NO` (ad-hoc signing) and places der
 
 ```bash
 xcodebuild -project boringNotch.xcodeproj -scheme boringNotch -configuration Debug \
-  -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO
+  -derivedDataPath build/DebugDerivedData -clonedSourcePackagesDirPath build/DerivedData/SourcePackages
 ```
 
 Same sandbox caveat applies. Use `open boringNotch.xcodeproj` to build from Xcode instead — that avoids sandbox restrictions entirely.

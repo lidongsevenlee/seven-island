@@ -21,42 +21,11 @@ struct WebLyrics: Sendable {
     }
 
     private struct Candidate {
-        let plain: String
-        let synced: String
-        let parsed: (lines: [LyricsDisplayText.SyncedLine], characterTimes: [[Double]])
-        /// Duration reported by LRCLIB for this entry (seconds). Used to rank candidates
-        /// when multiple results match the same title/artist — the entry whose duration
-        /// is closest to the actual track duration wins.
+        let entry: DesktopLyricsCache.Entry
         let lrclibDuration: Double
         let recording: (title: String, artist: String, album: String)?
 
-        init(plain: String, synced: String, parsed: (lines: [LyricsDisplayText.SyncedLine], characterTimes: [[Double]]), lrclibDuration: Double = 0,
-             recording: (title: String, artist: String, album: String)? = nil) {
-            self.plain = plain
-            self.synced = synced
-            self.parsed = parsed
-            self.lrclibDuration = lrclibDuration
-            self.recording = recording
-        }
-
-        var hasText: Bool {
-            !plain.isEmpty || !synced.isEmpty || !parsed.lines.isEmpty
-        }
-
-        var hasCharacterTiming: Bool {
-            parsed.characterTimes.contains { !$0.isEmpty }
-        }
-
-        var displayLyrics: String {
-            if !plain.isEmpty { return plain }
-            if !synced.isEmpty { return synced }
-            return parsed.lines.map(\.text).joined(separator: "\n")
-        }
-
-        var entry: DesktopLyricsCache.Entry {
-            .init(text: displayLyrics, lines: parsed.lines.map { .init(time: $0.time, text: $0.text) },
-                  characterTimings: hasCharacterTiming ? parsed.characterTimes.map { $0.map { .init(start: $0) } } : [])
-        }
+        var hasCharacterTiming: Bool { entry.quality == 3 }
     }
 
     private func lyricTitleQueries(from title: String) -> [String] {
@@ -114,10 +83,10 @@ struct WebLyrics: Sendable {
         func matchesReference(_ candidate: Candidate) -> Bool {
             switch reference {
             case .timeline(let lines):
-                return candidate.hasCharacterTiming && LyricsDisplayText.matchesPlaybackTimeline(candidate.parsed.lines, reference: lines)
+                return candidate.hasCharacterTiming && LyricsDisplayText.matchesPlaybackTimeline(candidate.entry.syncedLines, reference: lines)
             case .lyrics(let text):
-                guard let end = candidate.parsed.lines.last?.time, duration <= 0 || end < duration else { return false }
-                return LyricsDisplayText.matchesLyricText(candidate.parsed.lines, reference: text)
+                guard let end = candidate.entry.lines.last?.time, duration <= 0 || end < duration else { return false }
+                return LyricsDisplayText.matchesLyricText(candidate.entry.syncedLines, reference: text)
             case .recording:
                 guard let recording = candidate.recording, duration.isFinite, duration > 0,
                       !album.isEmpty, abs(candidate.lrclibDuration - duration) <= 2 else { return false }
@@ -137,7 +106,7 @@ struct WebLyrics: Sendable {
         // This endpoint returns a single result and matches on duration when provided,
         // giving accurate version selection without needing to sort a search result list.
         if let exactURL = lyricExactURL(title: cleanTitle, artist: cleanArtist, album: cleanAlbum, duration: duration) {
-            if let candidate = try? await fetchLrclibSingle(url: exactURL), candidate.hasText, matchesReference(candidate) {
+            if let candidate = try? await fetchLrclibSingle(url: exactURL), matchesReference(candidate) {
                 guard !Task.isCancelled else { return nil }
                 return candidate.entry
             }
@@ -212,12 +181,14 @@ struct WebLyrics: Sendable {
     private func lrclibCandidate(_ result: [String: Any]) -> Candidate? {
         let plain = (result["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let synced = (result["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let parsed = synced.isEmpty ? (lines: [], characterTimes: []) : LyricsDisplayText.parseSyncedLyrics(synced)
+        let parsed = LyricsDisplayText.parseSyncedLyrics(synced)
+        let entry = plain.isEmpty ? parsed : DesktopLyricsCache.Entry(text: plain, lines: parsed.lines,
+                                                                      characterTimings: parsed.characterTimings)
+        guard entry.quality > 0 else { return nil }
         let lrclibDuration = result["duration"] as? Double ?? 0
         let recording = (title: result["trackName"] as? String ?? "", artist: result["artistName"] as? String ?? "",
                          album: result["albumName"] as? String ?? "")
-        let candidate = Candidate(plain: plain, synced: synced, parsed: parsed, lrclibDuration: lrclibDuration, recording: recording)
-        return candidate.hasText ? candidate : nil
+        return Candidate(entry: entry, lrclibDuration: lrclibDuration, recording: recording)
     }
 
     private func fetchEnhancedLyricsFromQQMusic(_ recording: PlayerLyricsCatalog.Recording) async -> Candidate? {
@@ -293,20 +264,10 @@ struct WebLyrics: Sendable {
     }
 
     private static func qrcCandidate(from json: [String: Any]) -> Candidate? {
-        if let lyric = lyricPayloadText(from: json) {
-            let parsed = LyricsDisplayText.parseQQMusicQRC(lyric)
-            let candidate = Candidate(plain: "", synced: lyric, parsed: parsed)
-            return candidate.hasCharacterTiming ? candidate : nil
-        }
-
-        if let data = json["data"] as? [String: Any],
-           let lyric = lyricPayloadText(from: data) {
-            let parsed = LyricsDisplayText.parseQQMusicQRC(lyric)
-            let candidate = Candidate(plain: "", synced: lyric, parsed: parsed)
-            return candidate.hasCharacterTiming ? candidate : nil
-        }
-
-        return nil
+        let data = json["data"] as? [String: Any]
+        guard let lyric = lyricPayloadText(from: json) ?? data.flatMap(lyricPayloadText),
+              let entry = DesktopPlayerLyrics.wordTimeline(lyric, format: .proxy), entry.quality == 3 else { return nil }
+        return Candidate(entry: entry, lrclibDuration: 0, recording: nil)
     }
 
     private static func lyricPayloadText(from dictionary: [String: Any]) -> String? {

@@ -27,11 +27,11 @@ class MusicManager: ObservableObject {
     private var activeController: (any MediaControllerProtocol)?
 
     // Published properties for UI
-    @Published var songTitle: String = "I'm Handsome"
-    @Published var artistName: String = "Me"
+    @Published var songTitle: String = ""
+    @Published var artistName: String = ""
     @Published var albumArt: NSImage = defaultImage
     @Published var isPlaying = false
-    @Published var album: String = "Self Love"
+    @Published var album: String = ""
     @Published var isPlayerIdle: Bool = true
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
@@ -54,15 +54,14 @@ class MusicManager: ObservableObject {
     private var lyricsResolver: LyricsResolver?
 
     var currentLyrics: String { lyrics?.entry.text ?? "" }
-    var syncedLyrics: [LyricsDisplayText.SyncedLine] { lyrics?.syncedLines ?? [] }
-    var syncedLyricCharacterTimings: [[LyricsDisplayText.CharacterTiming]] { lyrics?.entry.characterTimings ?? [] }
+    var lyricTimeline: LyricTimeline? { lyrics?.timeline }
     var lyricsSource: LyricsResolver.Result.Source? { lyrics?.source }
     var hasLyrics: Bool { lyrics != nil }
 
     // Track the last processed media item independently from artwork updates.
-    private var lastTrackTitle: String = "I'm Handsome"
-    private var lastTrackArtist: String = "Me"
-    private var lastTrackAlbum: String = "Self Love"
+    private var lastTrackTitle: String = ""
+    private var lastTrackArtist: String = ""
+    private var lastTrackAlbum: String = ""
     private var lastTrackBundleIdentifier: String? = nil
 
     @Published var isFlipping: Bool = false
@@ -415,12 +414,13 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Playback Position Estimation
-    public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
-        guard isPlaying else { return min(elapsedTime, songDuration) }
+    var playbackClock: PlaybackClock {
+        PlaybackClock(position: elapsedTime, timestamp: timestampDate, duration: songDuration,
+                      rate: isPlaying ? playbackRate : 0)
+    }
 
-        let timeDifference = date.timeIntervalSince(timestampDate)
-        let estimated = elapsedTime + (timeDifference * playbackRate)
-        return min(max(0, estimated), songDuration)
+    public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
+        playbackClock.position(at: date)
     }
 
     func calculateAverageColor() {
@@ -501,7 +501,7 @@ class MusicManager: ObservableObject {
         }
     }
     func skip(seconds: TimeInterval) {
-        let newPos = min(max(0, elapsedTime + seconds), songDuration)
+        let newPos = min(max(0, estimatedPlaybackPosition() + seconds), songDuration)
         seek(to: newPos)
     }
     

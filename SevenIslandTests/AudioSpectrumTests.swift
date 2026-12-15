@@ -4,6 +4,7 @@ import CoreAudio
 @main
 enum AudioSpectrumTests {
     static func main() {
+        testCaptureSource()
         let analyzer = AudioSpectrumAnalyzer()
         let silence = [Float](repeating: 0, count: AudioSpectrumAnalyzer.frameCount)
         expect(analyzer.levels(channels: [silence], sampleRate: 48_000).allSatisfy { $0 == 0 }, "silence stays still")
@@ -32,6 +33,24 @@ enum AudioSpectrumTests {
         testInputBuffers()
         testPeakMotion()
         print("AudioSpectrumTests passed")
+    }
+
+    private static func testCaptureSource() {
+        let player = "com.apple.Music"
+        for panel in [false, true] {
+            for compact in [false, true] {
+                func source(enabled: Bool = true, playing: Bool = true, reduceMotion: Bool = false) -> String? {
+                    MusicAudioSpectrum.captureSource(
+                        player: player, enabled: enabled, isPlaying: playing, reduceMotion: reduceMotion,
+                        showsPanel: panel, showsCompactSpectrum: compact
+                    )
+                }
+                expect(source() == (panel || compact ? player : nil), "capture follows visible music views")
+                expect(source(enabled: false) == nil, "disabling spectrum releases every capture source")
+                expect(source(playing: false) == nil, "paused playback releases capture")
+                expect(source(reduceMotion: true) == nil, "reduce motion releases capture")
+            }
+        }
     }
 
     private static func testPeakMotion() {

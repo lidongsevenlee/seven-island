@@ -3,7 +3,7 @@ import OSLog
 import SQLite3
 
 enum AppleMusicCachedLyrics {
-    typealias Timeline = (lines: [LyricsDisplayText.SyncedLine], characterTimings: [[LyricsDisplayText.CharacterTiming]])
+    typealias Timeline = DesktopLyricsCache.Entry
 
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Caches/com.apple.Music", isDirectory: true)
@@ -16,6 +16,33 @@ enum AppleMusicCachedLyrics {
             throw CocoaError(.fileReadInvalidFileName)
         }
         return try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+    }
+
+    enum AccessIssue: String, Error {
+        case unresolved, stale, wrongDirectory, denied, databaseUnavailable
+
+        var message: String {
+            switch self {
+            case .unresolved: "无法打开已保存的歌词目录授权，请重新选择目录。"
+            case .stale: "歌词缓存目录授权已过期，请重新选择目录。"
+            case .wrongDirectory: "授权目录已变化，请重新选择 com.apple.Music。"
+            case .denied: "无法读取歌词缓存目录，请重新授权。"
+            case .databaseUnavailable: "暂时无法打开歌词缓存，请在 Apple Music 中显示歌词后重试。"
+            }
+        }
+    }
+
+    static func accessIssue(for bookmark: Data) async -> AccessIssue? {
+        await Task.detached(priority: .utility) {
+            do {
+                try withDatabase(bookmark: bookmark) { _, _ in }
+                return nil
+            } catch let issue as AccessIssue {
+                return issue
+            } catch {
+                return .unresolved
+            }
+        }.value
     }
 
     static func read(
@@ -40,22 +67,42 @@ enum AppleMusicCachedLyrics {
     }
 
     private static func read(bookmark: Data, matching track: Track) -> Timeline? {
+        do {
+            return try withDatabase(bookmark: bookmark) { database, folder in
+                search(database: database, folder: folder, matching: track)
+            }
+        } catch let issue as AccessIssue {
+            logger.notice("Apple Music lyrics cache unavailable: \(issue.rawValue, privacy: .public)")
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    private static func withDatabase<T>(bookmark: Data, perform: (OpaquePointer, URL) -> T) throws -> T {
         var stale = false
         guard let folder = try? URL(
             resolvingBookmarkData: bookmark,
             options: [.withSecurityScope, .withoutUI, .withoutMounting],
             relativeTo: nil,
             bookmarkDataIsStale: &stale
-        ), !stale, folder.standardizedFileURL == directory.standardizedFileURL,
-        folder.startAccessingSecurityScopedResource() else { return nil }
+        ) else { throw AccessIssue.unresolved }
+        guard !stale else { throw AccessIssue.stale }
+        guard folder.standardizedFileURL == directory.standardizedFileURL else { throw AccessIssue.wrongDirectory }
+        guard folder.startAccessingSecurityScopedResource() else { throw AccessIssue.denied }
         defer { folder.stopAccessingSecurityScopedResource() }
 
         let path = folder.appendingPathComponent("Cache.db").path
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
-        guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let database else {
+            throw AccessIssue.databaseUnavailable
+        }
         sqlite3_busy_timeout(database, 100)
+        return perform(database, folder)
+    }
 
+    private static func search(database: OpaquePointer, folder: URL, matching track: Track) -> Timeline? {
         let sql = """
             SELECT receiver.isDataOnFS, receiver.receiver_data
               FROM cfurl_cache_response AS response
@@ -69,21 +116,24 @@ enum AppleMusicCachedLyrics {
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
         let deadline = ContinuousClock.now + .seconds(1)
-        var lineOnly: Timeline?
+        var best: Timeline?
+        var coverage = (lines: -1, cues: 0)
         while !Task.isCancelled, ContinuousClock.now < deadline, sqlite3_step(statement) == SQLITE_ROW {
             guard let payload = payload(from: statement, in: folder),
                   let timeline = timeline(in: payload, matching: track) else { continue }
-            let characterTimedLines = timeline.characterTimings.filter { !$0.isEmpty }.count
-            if characterTimedLines > 0 {
-                logger.debug("Cached Apple Music TTML matched \(timeline.lines.count) lines, \(characterTimedLines) with character timing")
-                return timeline
+            let score = LyricTimeline(entry: timeline).timingCoverage
+            if score > coverage {
+                best = timeline
+                coverage = score
+                if score.lines == timeline.lines.count { break }
             }
-            if lineOnly == nil { lineOnly = timeline }
         }
-        if let lineOnly {
-            logger.debug("Cached Apple Music TTML matched \(lineOnly.lines.count) lines with line timing")
+        if let best {
+            logger.info("Cached Apple Music TTML matched \(best.lines.count) lines, \(coverage.lines) with word timing")
+        } else if !Task.isCancelled {
+            logger.info("No matching Apple Music lyrics in the cache search window")
         }
-        return lineOnly
+        return best
     }
 
     private static func payload(from statement: OpaquePointer?, in folder: URL) -> Data? {
@@ -103,7 +153,7 @@ enum AppleMusicCachedLyrics {
         return content
     }
 
-    private struct Track: Sendable {
+    struct Track: Sendable {
         let title: String
         let artist: String
         let album: String
@@ -126,22 +176,30 @@ enum AppleMusicCachedLyrics {
         }
     }
 
-    private static func timeline(in payload: Data, matching track: Track) -> Timeline? {
+    static func timeline(in payload: Data, matching track: Track) -> Timeline? {
         guard let response = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any],
               let songs = response["data"] as? [[String: Any]] else { return nil }
+        var best: Timeline?
+        var coverage = (lines: -1, cues: 0)
         for song in songs {
             guard let metadata = song["attributes"] as? [String: Any], track.matches(metadata),
                   let relationships = song["relationships"] as? [String: Any],
                   let lyrics = relationships["syllable-lyrics"] as? [String: Any],
                   let resources = lyrics["data"] as? [[String: Any]] else { continue }
             for resource in resources {
-                guard let attributes = resource["attributes"] as? [String: Any],
-                      let ttml = attributes["ttmlLocalizations"] as? String,
-                      let timeline = parseTTML(ttml, duration: track.duration) else { continue }
-                return timeline
+                guard let attributes = resource["attributes"] as? [String: Any] else { continue }
+                for key in ["ttmlLocalizations", "ttml"] {
+                    guard let xml = attributes[key] as? String,
+                          let entry = parseTTML(xml, duration: track.duration) else { continue }
+                    let score = LyricTimeline(entry: entry).timingCoverage
+                    if score > coverage {
+                        best = entry
+                        coverage = score
+                    }
+                }
             }
         }
-        return nil
+        return best
     }
 
     static func parseTTML(_ ttml: String, duration: Double) -> Timeline? {
@@ -157,7 +215,8 @@ enum AppleMusicCachedLyrics {
             if let last = timeline.last, last.line.time == entry.line.time {
                 let index = timeline.count - 1
                 if last.line.text != entry.line.text {
-                    timeline[index].line.text += " / " + entry.line.text
+                    timeline[index].line = .init(time: last.line.time, text: last.line.text + " / " + entry.line.text,
+                                                 end: max(last.line.end ?? 0, entry.line.end ?? 0))
                     timeline[index].timings = []
                 } else if last.timings.isEmpty {
                     timeline[index].timings = entry.timings
@@ -167,26 +226,27 @@ enum AppleMusicCachedLyrics {
             }
         }
         guard timeline.count > 1 else { return nil }
-        return (timeline.map(\.line), timeline.map(\.timings))
+        return .init(rows: timeline)
     }
 
     private final class TTMLReader: NSObject, XMLParserDelegate {
-        typealias TimedLine = (line: LyricsDisplayText.SyncedLine, timings: [LyricsDisplayText.CharacterTiming])
+        typealias TimedLine = Timeline.Row
 
         private struct Segment {
             var text: String
-            let interval: Range<Double>?
+            let interval: LyricsDisplayText.CharacterTiming?
         }
 
         private struct Line {
             let start: Double
+            let end: Double?
             var segments: [Segment] = []
         }
 
         private(set) var timedLines: [TimedLine] = []
         private(set) var isTTML = false
         private var line: Line?
-        private var spanTimings: [Range<Double>?] = []
+        private var spanTimings: [LyricsDisplayText.CharacterTiming?] = []
 
         func parser(
             _ parser: XMLParser,
@@ -198,11 +258,12 @@ enum AppleMusicCachedLyrics {
             if element == "tt", namespaceURI == "http://www.w3.org/ns/ttml" {
                 isTTML = true
             } else if element == "p", let begin = attributes["begin"], let time = Self.seconds(begin) {
-                line = Line(start: time)
+                line = Line(start: time, end: attributes["end"].flatMap(Self.seconds))
             } else if element == "span", line != nil {
-                if let begin = attributes["begin"].flatMap(Self.seconds),
-                   let end = attributes["end"].flatMap(Self.seconds), end > begin {
-                    spanTimings.append(begin..<end)
+                if let begin = attributes["begin"].flatMap(Self.seconds) {
+                    let end = attributes["end"].flatMap(Self.seconds)
+                    let valid = attributes["end"] == nil || (end ?? 0) > begin
+                    spanTimings.append(valid ? .init(start: begin, end: end) : nil)
                 } else {
                     spanTimings.append(spanTimings.last ?? nil)
                 }
@@ -231,27 +292,20 @@ enum AppleMusicCachedLyrics {
             let text = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             let timings = characterTimings(for: line, fullText: fullText, trimmedText: text)
-            timedLines.append(((line.start, text), timings))
+            timedLines.append((.init(time: line.start, text: text, end: line.end), timings))
         }
 
         private func characterTimings(for line: Line, fullText: String, trimmedText: String) -> [LyricsDisplayText.CharacterTiming] {
             guard line.segments.contains(where: { $0.interval != nil && $0.text.contains(where: { !$0.isWhitespace }) }) else {
                 return []
             }
-            var previousEnd = line.start
             var timings: [LyricsDisplayText.CharacterTiming] = []
             for segment in line.segments {
-                let count = segment.text.count
-                let start = segment.interval?.lowerBound ?? previousEnd
-                let end = segment.interval?.upperBound ?? start
-                let step = (end - start) / Double(count)
-                for index in 0..<count {
-                    timings.append(.init(
-                        start: start + step * Double(index),
-                        end: index == count - 1 ? end : start + step * Double(index + 1)
-                    ))
+                guard segment.interval != nil || segment.text.allSatisfy({ $0.isWhitespace || $0.isPunctuation }) else {
+                    return []
                 }
-                previousEnd = end
+                let timing = segment.interval ?? timings.last ?? .init(start: line.start, end: line.start)
+                timings.append(contentsOf: repeatElement(timing, count: segment.text.count))
             }
             let leadingWhitespace = fullText.prefix(while: \.isWhitespace).count
             let visible = timings.dropFirst(leadingWhitespace).prefix(trimmedText.count)
@@ -261,6 +315,11 @@ enum AppleMusicCachedLyrics {
         }
 
         private static func seconds(_ time: String) -> Double? {
+            if time.hasSuffix("s") {
+                let ms = time.hasSuffix("ms")
+                guard let value = Double(time.dropLast(ms ? 2 : 1)), value.isFinite, value >= 0 else { return nil }
+                return ms ? value / 1000 : value
+            }
             let fields = time.split(separator: ":", omittingEmptySubsequences: false)
             let numbers = fields.compactMap { Double($0) }
             guard (1...3).contains(fields.count), numbers.count == fields.count,

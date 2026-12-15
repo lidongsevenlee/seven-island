@@ -1,0 +1,5 @@
+// Debug only. Use the same local signing settings for the app and its XPC service.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+OTHER_CODE_SIGN_FLAGS = $(inherited) --timestamp=none
+#include? "DebugSigning.local.xcconfig"

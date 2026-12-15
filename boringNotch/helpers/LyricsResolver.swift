@@ -1,8 +1,11 @@
 import AppKit
 import Defaults
+import OSLog
 
 @MainActor
 final class LyricsResolver {
+    private static let logger = Logger(subsystem: "com.local.seven-island", category: "LyricsResolver")
+
     struct Result: Sendable {
         enum Source: Sendable {
             case appleMusicOfficial
@@ -12,12 +15,12 @@ final class LyricsResolver {
 
         let entry: DesktopLyricsCache.Entry
         let source: Source
-        let syncedLines: [LyricsDisplayText.SyncedLine]
+        let timeline: LyricTimeline
 
         init(entry: DesktopLyricsCache.Entry, source: Source) {
             self.entry = entry
             self.source = source
-            syncedLines = entry.syncedLines
+            timeline = LyricTimeline(entry: entry)
         }
     }
 
@@ -31,14 +34,11 @@ final class LyricsResolver {
         static let live = Readers(
             desktop: { await DesktopPlayerLyrics.read($0, source: $1) },
             appleCache: { recording in
-                guard let bookmark = Defaults[.appleMusicLyricsCacheBookmark],
-                      let timeline = await AppleMusicCachedLyrics.read(
-                        bookmark: bookmark, title: recording.title, artist: recording.artist,
-                        album: recording.album, duration: recording.duration
-                      ) else { return nil }
-                return .init(text: timeline.lines.map(\.text).joined(separator: "\n"),
-                             lines: timeline.lines.map { .init(time: $0.time, text: $0.text) },
-                             characterTimings: timeline.characterTimings)
+                guard let bookmark = Defaults[.appleMusicLyricsCacheBookmark] else { return nil }
+                return await AppleMusicCachedLyrics.read(
+                    bookmark: bookmark, title: recording.title, artist: recording.artist,
+                    album: recording.album, duration: recording.duration
+                )
             },
             appleAccessibility: { recording in
                 guard let music = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first,
@@ -82,11 +82,13 @@ final class LyricsResolver {
         let desktopPollOffsets: [Duration]
         let desktopFallbackDelay: Duration
         let retryDelay: Duration
+        let appleCacheRetryDelays: [Duration]
 
         static let live = Timing(
             desktopPollOffsets: [.milliseconds(300), .milliseconds(850), .milliseconds(1600), .seconds(3), .seconds(5), .seconds(8)],
             desktopFallbackDelay: .milliseconds(400),
-            retryDelay: .milliseconds(450)
+            retryDelay: .milliseconds(450),
+            appleCacheRetryDelays: [.seconds(1), .seconds(4), .seconds(10)]
         )
     }
 
@@ -182,8 +184,11 @@ final class LyricsResolver {
         let desktopChanged = PlayerLyricsCatalog.Source(bundleIdentifier: state.bundleIdentifier) != nil
             && (state.duration != previous?.duration || state.lyricsSongID != previous?.lyricsSongID
                 || (state.isPlaying && previous?.isPlaying != true && result == nil))
-        guard enabledChanged || metadataChanged || artworkChanged || desktopChanged || previous?.lxMusicLyrics != nil else { return nil }
-        return start(state, force: enabledChanged)
+        let appleDurationReady = state.bundleIdentifier.contains("com.apple.Music")
+            && !metadataChanged && (previous?.duration ?? 0) <= 0 && state.duration > 0
+        guard enabledChanged || metadataChanged || artworkChanged || desktopChanged || appleDurationReady
+                || previous?.lxMusicLyrics != nil else { return nil }
+        return start(state, force: enabledChanged || appleDurationReady, keepingLyrics: appleDurationReady)
     }
 
     @discardableResult
@@ -206,12 +211,12 @@ final class LyricsResolver {
         reset()
     }
 
-    private func reset() {
+    private func reset(keepingLyrics: Bool = false) {
         task?.cancel()
         task = nil
         active = nil
         completedKey = nil
-        if result != nil {
+        if !keepingLyrics, result != nil {
             result = nil
             publish(nil)
         }
@@ -225,10 +230,10 @@ final class LyricsResolver {
         publish(result)
     }
 
-    private func start(_ state: PlaybackState, force: Bool) -> Task<Void, Never>? {
+    private func start(_ state: PlaybackState, force: Bool, keepingLyrics: Bool = false) -> Task<Void, Never>? {
         let lookup = Lookup(state)
         guard force || (active?.key != lookup.key && completedKey != lookup.key) else { return nil }
-        reset()
+        reset(keepingLyrics: keepingLyrics)
         active = lookup
         let task = Task { [weak self] in
             guard let self else { return }
@@ -250,6 +255,21 @@ final class LyricsResolver {
         guard isCurrent(lookup), entry.quality > 0, entry.quality >= (result?.entry.quality ?? 0) else { return false }
         let result = Result(entry: entry, source: source)
         self.result = result
+        #if DEBUG
+        let timeline = result.timeline
+        let coverage = timeline.timingCoverage
+        let overlaps = timeline.rows.reduce(0) { count, row in
+            count + zip(row.cues, row.cues.dropFirst()).filter { ($0.end ?? $0.start) > $1.start }.count
+        }
+        let grouped = timeline.rows.reduce(0) { count, row in
+            count + row.cues.filter { cue in
+                guard cue.range.count > 1, let range = Range(NSRange(cue.range), in: row.text) else { return false }
+                return row.text[range].filter { $0.unicodeScalars.first?.properties.isIdeographic == true }.count > 1
+            }.count
+        }
+        let sourceName = String(describing: source)
+        Self.logger.notice("source=\(sourceName, privacy: .public) lines=\(timeline.rows.count, privacy: .public) timed=\(coverage.lines, privacy: .public) introSeconds=\(timeline.gaps[0]?.end ?? 0, privacy: .public) lastCues=\(timeline.rows.last?.cues.count ?? 0, privacy: .public) cues=\(coverage.cues, privacy: .public) groupedHan=\(grouped, privacy: .public) overlaps=\(overlaps, privacy: .public)")
+        #endif
         publish(result)
         return true
     }
@@ -271,6 +291,27 @@ final class LyricsResolver {
             await resolveDesktop(lookup, source: source)
         } else {
             await fetchWithRetries(lookup)
+            if lookup.key.bundleIdentifier.contains("com.apple.Music"), lookup.recording.duration > 0 {
+                await checkForLateAppleTiming(lookup)
+            }
+        }
+    }
+
+    // Music can finish writing its local lyrics after the first playback notification.
+    private func checkForLateAppleTiming(_ lookup: Lookup) async {
+        for delay in timing.appleCacheRetryDelays {
+            guard isCurrent(lookup) else { return }
+            if let result, result.source == .appleMusicOfficial, !result.timeline.rows.isEmpty,
+               result.timeline.timingCoverage.lines == result.timeline.rows.count { return }
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard isCurrent(lookup) else { return }
+            guard let entry = await readers.appleCache(lookup.recording), isCurrent(lookup) else { continue }
+            if let result, result.entry.quality >= 2 {
+                let coverage = LyricTimeline(entry: entry).timingCoverage
+                let current = result.timeline.timingCoverage
+                guard coverage > current || (coverage == current && result.source == .web) else { continue }
+            }
+            _ = offer(entry, source: .appleMusicOfficial, for: lookup)
         }
     }
 
@@ -355,7 +396,8 @@ final class LyricsResolver {
         }
         guard isCurrent(lookup) else { return false }
         if let text = await readers.appleTrack() {
-            let entry = DesktopLyricsCache.Entry(text: text, lines: [], characterTimings: [])
+            let entry = DesktopPlayerLyrics.lrcTimeline(text)
+                ?? DesktopLyricsCache.Entry(text: text, lines: [], characterTimings: [])
             if offer(entry, source: .appleMusicOfficial, for: lookup) { return true }
         }
         if let accessible, offer(accessible, source: .appleMusicOfficial, for: lookup) {

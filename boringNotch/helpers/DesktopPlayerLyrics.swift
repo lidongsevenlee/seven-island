@@ -124,26 +124,35 @@ enum DesktopPlayerLyrics {
     }
 
     static func qqTimeline(_ lyric: String) -> DesktopLyricsCache.Entry? {
-        wordTimeline(lyric, timingsAfterText: true)
+        wordTimeline(lyric, format: .qq)
     }
 
     static func netEaseTimeline(_ lyric: String) -> DesktopLyricsCache.Entry? {
-        wordTimeline(lyric, timingsAfterText: false)
+        wordTimeline(lyric, format: .netEase)
     }
 
     private static let wordTiming = try! NSRegularExpression(pattern: #"\((\d+),(\d+)(?:,\d+)?\)"#)
 
-    private static func wordTimeline(_ lyric: String, timingsAfterText: Bool) -> DesktopLyricsCache.Entry? {
-        var result: [(DesktopLyricsCache.Entry.Line, [LyricsDisplayText.CharacterTiming])] = []
+    enum WordFormat {
+        case qq, netEase, proxy
+    }
+
+    static func wordTimeline(_ lyric: String, format: WordFormat) -> DesktopLyricsCache.Entry? {
+        var rows: [DesktopLyricsCache.Entry.Row] = []
         for row in lyric.split(whereSeparator: \.isNewline) {
-            guard row.first == "[", let close = row.firstIndex(of: "]"),
-                  let lineStart = Double(row[row.index(after: row.startIndex)..<close].split(separator: ",").first ?? ""),
+            guard row.first == "[", let close = row.firstIndex(of: "]") else { continue }
+            let header = row[row.index(after: row.startIndex)..<close].split(separator: ",")
+            guard let lineStart = header.first.flatMap({ Double($0) }),
                   lineStart.isFinite, lineStart >= 0 else { continue }
+            let duration = header.dropFirst().first.flatMap { Double($0) }
+            let end = duration.flatMap { $0 > 0 && (lineStart + $0).isFinite ? (lineStart + $0) / 1000 : nil }
             let content = String(row[row.index(after: close)...])
             let matches = wordTiming.matches(in: content, range: NSRange(content.startIndex..., in: content))
+            let postfix = format == .qq || (format == .proxy && (matches.first?.range.location ?? 0) > 0)
             var words = ""
             var timings: [LyricsDisplayText.CharacterTiming] = []
             var preceding = content.startIndex
+            var base = 0.0
             for (index, match) in matches.enumerated() {
                 guard let span = Range(match.range, in: content),
                       let startRange = Range(match.range(at: 1), in: content),
@@ -151,31 +160,28 @@ enum DesktopPlayerLyrics {
                       let start = Double(content[startRange]), let duration = Double(content[durationRange]),
                       (start + duration).isFinite else { continue }
                 let word: Substring
-                if timingsAfterText {
+                if postfix {
                     word = content[preceding..<span.lowerBound]
                     preceding = span.upperBound
                 } else {
+                    if format == .proxy, index == 0, start < lineStart { base = lineStart }
                     let next = matches.dropFirst(index + 1).first.flatMap { Range($0.range, in: content)?.lowerBound } ?? content.endIndex
                     word = content[span.upperBound..<next]
                 }
                 words += word
-                timings.append(contentsOf: repeatElement(.init(start: start / 1000, end: (start + duration) / 1000), count: word.count))
+                let timing = LyricsDisplayText.CharacterTiming(start: (base + start) / 1000, end: (base + start + duration) / 1000)
+                timings.append(contentsOf: repeatElement(timing, count: word.count))
             }
+            if matches.isEmpty { words = content }
             guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            result.append((.init(time: lineStart / 1000, text: words), timings.count == words.count ? timings : []))
+            rows.append((.init(time: lineStart / 1000, text: words, end: end), timings.count == words.count ? timings : []))
         }
-        result.sort { $0.0.time < $1.0.time }
-        guard !result.isEmpty else { return nil }
-        let lines = result.map(\.0)
-        return .init(text: lines.map(\.text).joined(separator: "\n"), lines: lines, characterTimings: result.map(\.1))
+        return rows.isEmpty ? nil : .init(rows: rows)
     }
 
-    static func lrcTimeline(_ lyric: String, offset: Double = 0) -> DesktopLyricsCache.Entry? {
-        let parsed = LyricsDisplayText.parseSyncedLyrics(lyric.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")))
-        let lines = parsed.lines.map { DesktopLyricsCache.Entry.Line(time: max(0, $0.time - offset), text: $0.text) }
-        guard !lines.isEmpty else { return nil }
-        return .init(text: lines.map(\.text).joined(separator: "\n"), lines: lines,
-                     characterTimings: parsed.characterTimes.map { $0.map { .init(start: $0 - offset) } })
+    static func lrcTimeline(_ lyric: String, offset: Double? = nil) -> DesktopLyricsCache.Entry? {
+        let entry = LyricsDisplayText.parseSyncedLyrics(lyric, offset: offset)
+        return entry.lines.isEmpty ? nil : entry
     }
 
     private static func fitsPlayback(_ entry: DesktopLyricsCache.Entry, duration: Double) -> Bool {

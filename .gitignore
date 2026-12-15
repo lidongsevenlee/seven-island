@@ -46,6 +46,7 @@ build/
 dist/
 
 # User-specific files
+DebugSigning.local.xcconfig
 *.xcuserdatad/
 *.xcscheme
 *.xcodeproj/xcuserdata

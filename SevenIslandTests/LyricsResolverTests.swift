@@ -21,6 +21,9 @@ enum LyricsResolverTests {
         await testNetEasePreview()
         await testQQRecordingAliases()
         await testAppleMusicEnrichment()
+        await testLateAppleMusicTiming()
+        await testAppleMusicDurationArrival()
+        await testCachedLinePrecision()
         testLXMusicLyrics()
         print("LyricsResolverTests passed")
     }
@@ -229,6 +232,80 @@ enum LyricsResolverTests {
         }
     }
 
+    private static func testLateAppleMusicTiming() async {
+        let track = PlaybackState(bundleIdentifier: "com.apple.Music", isPlaying: true, title: "A",
+                                  artist: "Singer", album: "Album", duration: 297)
+        let lines = LyricsDisplayText.parseSyncedLyrics("[00:27.38]One\n[04:23.90]AB\n[04:28.69]")
+        let enhanced = LyricsDisplayText.parseSyncedLyrics("[00:27.38]One\n[04:23.90]<04:23.90>A<04:25.30>B<04:28.69>")
+        let cache = LateCache(entry: enhanced)
+        let log = Updates()
+        let resolver = LyricsResolver(readers: readers(appleCache: { _ in await cache.read() },
+                                                       appleAccessibility: { _ in lines }),
+                                      timing: .immediate) { log.record($0) }
+        await resolver.updatePlayback(track, lyricsEnabled: true)?.value
+        check(log.results.map(\.entry.quality) == [2, 3], "upgrades the displayed line when the Apple Music cache arrives late")
+        check(log.clears == 0, "keeps the lyric panel populated through the upgrade")
+        check(log.results.last?.timeline.rows.last?.cues.map(\.start) == [263.9, 265.3], "keeps the supplied final word starts")
+
+        let partial = LyricsDisplayText.parseSyncedLyrics("[00:27.38]<00:27.38>One<00:29.00>\n[04:23.90]AB")
+        let full = LyricsDisplayText.parseSyncedLyrics("[00:27.38]<00:27.38>One<00:29.00>\n[04:23.90]<04:23.90>A<04:25.30>B<04:28.69>")
+        let upgrade = LateCache(entry: full)
+        let partialLog = Updates()
+        let pending = LyricsResolver(readers: readers(appleCache: { _ in await upgrade.read() ?? partial }),
+                                     timing: .immediate) { partialLog.record($0) }
+        await pending.updatePlayback(track, lyricsEnabled: true)?.value
+        check(partialLog.results.map { $0.timeline.timingCoverage.lines } == [1, 2],
+              "later cache data can fill a missing row even when other rows already have timing")
+        check(partialLog.clears == 0, "keeps focus while timing coverage improves")
+    }
+
+    private static func testAppleMusicDurationArrival() async {
+        let lines = LyricsDisplayText.parseSyncedLyrics("[00:44.26]AB\n[00:47.99]CD")
+        let enhanced = LyricsDisplayText.parseSyncedLyrics("[00:44.26]<00:44.26>A<00:46.00>B\n[00:47.99]CD")
+        let log = Updates()
+        let resolver = LyricsResolver(readers: readers(appleCache: { $0.duration == 326 ? enhanced : nil },
+                                                       appleAccessibility: { _ in lines }),
+                                      timing: .immediate) { log.record($0) }
+        var track = PlaybackState(bundleIdentifier: "com.apple.Music", isPlaying: true, title: "B",
+                                  artist: "Singer", album: "Album")
+        await resolver.updatePlayback(track, lyricsEnabled: true)?.value
+        track.duration = 326
+        await resolver.updatePlayback(track, lyricsEnabled: true)?.value
+        check(log.results.map(\.entry.quality) == [2, 3], "rechecks the recording when Apple Music supplies a missing duration")
+    }
+
+    private static func testCachedLinePrecision() async {
+        let track = PlaybackState(bundleIdentifier: "com.apple.Music", title: "A", artist: "Singer",
+                                  album: "Album", duration: 326)
+        let payload = "[00:44.26]First\n[00:47.99]Second\n[04:23.90]Final\n[04:28.69]"
+        let log = Updates()
+        let resolver = LyricsResolver(readers: readers(request: { request in
+            response(to: request, with: ["trackName": "A", "artistName": "Singer", "albumName": "Album",
+                                         "duration": 326, "syncedLyrics": payload])
+        }), timing: .immediate) { log.record($0) }
+        await resolver.updatePlayback(track, lyricsEnabled: true)?.value
+        guard log.results.count == 1, let result = log.results.first else { fail("expected a single line-timed result") }
+        check(result.source == .web && result.entry.quality == 2, "a cached LRC stays line-timed")
+        let timeline = result.timeline
+        guard let gap = timeline.gaps[0] else { fail("missing intro for delayed first line") }
+        var previous = 0.0
+        for time in [1.0, 4.0, 8.0] {
+            check(timeline.focus(at: time).target == .gap(0) && timeline.focus(at: time).active == nil,
+                  "keeps the intro dots focused and lyrics dim")
+            let brightness = gap.brightness(dot: 0, at: time)
+            check(brightness > previous, "the first dot brightens throughout the opening seconds")
+            previous = brightness
+        }
+        check(timeline.focus(at: 44.26).active == 0, "the first timestamp ends the dots")
+        check(timeline.focus(at: 45).active == 0 && timeline.focus(at: 47.989).active == 0,
+              "the first line stays active until the supplied boundary")
+        check(timeline.nextBoundary(after: 45) == 47.99 && timeline.focus(at: 47.99).active == 1,
+              "the second line becomes active at the precise LRC timestamp")
+        check(timeline.rows.last?.cues.isEmpty == true && timeline.focus(at: 264).active == 2,
+              "a line-only final lyric lights as a unit")
+        check(timeline.focus(at: 268.69).active == nil, "an empty terminal tag releases the last line")
+    }
+
     private static func testAppleMusicEnrichment() async {
         let official = Entry(text: "星光\n夜色\n微风",
                              lines: [.init(time: 10, text: "星光"), .init(time: 15, text: "夜色"),
@@ -303,6 +380,16 @@ private actor PolledLyrics {
     }
 }
 
+private actor LateCache {
+    let entry: Entry
+    private var first = true
+    init(entry: Entry) { self.entry = entry }
+    func read() -> Entry? {
+        defer { first = false }
+        return first ? nil : entry
+    }
+}
+
 private actor ApplePlaybackReads {
     let firstStarted = Signal()
     let releaseFirst = Signal()
@@ -320,7 +407,7 @@ private actor ApplePlaybackReads {
 }
 
 private extension LyricsResolver.Timing {
-    static let immediate = Self(desktopPollOffsets: [.zero], desktopFallbackDelay: .zero, retryDelay: .zero)
+    static let immediate = Self(desktopPollOffsets: [.zero], desktopFallbackDelay: .zero, retryDelay: .zero, appleCacheRetryDelays: [.zero])
 }
 
 private func readers(

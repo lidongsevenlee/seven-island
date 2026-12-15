@@ -35,11 +35,26 @@ actor DesktopLyricsCache {
         struct Line: Codable, Sendable {
             let time: Double
             let text: String
+            var end: Double?
         }
 
         let text: String
         let lines: [Line]
         let characterTimings: [[LyricsDisplayText.CharacterTiming]]
+
+        init(text: String, lines: [Line], characterTimings: [[LyricsDisplayText.CharacterTiming]]) {
+            self.text = text
+            self.lines = lines
+            self.characterTimings = characterTimings
+        }
+
+        typealias Row = (line: Line, timings: [LyricsDisplayText.CharacterTiming])
+
+        init(rows: [Row]) {
+            let ordered = rows.sorted { $0.line.time < $1.line.time }
+            self.init(text: ordered.map(\.line.text).joined(separator: "\n"),
+                      lines: ordered.map(\.line), characterTimings: ordered.map(\.timings))
+        }
 
         var syncedLines: [LyricsDisplayText.SyncedLine] {
             lines.map { ($0.time, $0.text) }

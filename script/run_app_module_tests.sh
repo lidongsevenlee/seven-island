@@ -4,13 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_SOURCE="${1:?Pass a Swift test source file}"
 TEST_NAME="$(basename "$TEST_SOURCE" .swift)"
-PRODUCTS="$ROOT_DIR/build/DerivedData/Build/Products/Debug"
+DERIVED_DATA="${SEVEN_ISLAND_DERIVED_DATA:-$ROOT_DIR/build/DebugDerivedData}"
+PRODUCTS="$DERIVED_DATA/Build/Products/Debug"
 APP_CONTENTS="$PRODUCTS/Seven Island.app/Contents"
 APP_MODULE="$APP_CONTENTS/MacOS/Seven Island.debug.dylib"
 BUILD_DIR="$ROOT_DIR/build/app-module-tests"
 
 if [[ ! -f "$APP_MODULE" ]]; then
-  echo "Build the Debug app with script/build_and_run.sh before running app module tests." >&2
+  echo "Build the Debug app with script/build_and_run.sh --build before running app module tests." >&2
   exit 1
 fi
 

@@ -24,8 +24,10 @@ enum LyricsDisplayText {
     }
 
     private static let lxWordTiming = try! NSRegularExpression(pattern: #"<(\d+),(\d+)>"#)
+    private static let lrcWordTiming = try! NSRegularExpression(pattern: #"<(\d+:\d+(?:\.\d+)?)>"#)
+    private static let lineTag = try! NSRegularExpression(pattern: #"^\[(\d+:\d+(?:\.\d+)?)\]"#)
 
-    static func lxMusicOffset(_ lyric: String) -> Double? {
+    static func lrcOffset(_ lyric: String) -> Double? {
         for line in lyric.split(whereSeparator: \.isNewline) {
             let row = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{FEFF}")))
             if row.lowercased().hasPrefix("[offset:"), row.hasSuffix("]"),
@@ -37,122 +39,73 @@ enum LyricsDisplayText {
     }
 
     static func lxMusicTimeline(_ lyric: String, offset: Double) -> DesktopLyricsCache.Entry? {
-        let rows = lyric.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")).split(whereSeparator: \.isNewline)
-        var entries: [(line: DesktopLyricsCache.Entry.Line, timings: [CharacterTiming])] = []
+        let entry = parseSyncedLyrics(lyric, offset: offset, lxMusic: true)
+        return entry.quality == 3 ? entry : nil
+    }
 
-        for row in rows {
-            guard row.first == "[", let close = row.firstIndex(of: "]"),
-                  let timestamp = timestampValue(from: String(row[row.index(after: row.startIndex)..<close])),
-                  timestamp.isFinite else { continue }
-
-            let lineStart = timestamp - offset
-            let body = String(row[row.index(after: close)...])
-            let matches = lxWordTiming.matches(in: body, range: NSRange(body.startIndex..., in: body))
+    /// Enhanced LRC supplies absolute starts. LX Music supplies relative starts and durations in ms.
+    static func parseSyncedLyrics(
+        _ lyric: String, offset: Double? = nil, lxMusic: Bool = false
+    ) -> DesktopLyricsCache.Entry {
+        let shift = offset ?? lrcOffset(lyric) ?? 0
+        let pattern = lxMusic ? lxWordTiming : lrcWordTiming
+        var rows: [DesktopLyricsCache.Entry.Row] = []
+        for raw in lyric.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{FEFF}")))
+            guard let tag = lineTag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                  let marker = Range(tag.range, in: line), let stamp = Range(tag.range(at: 1), in: line),
+                  let timestamp = timestampValue(from: line[stamp]) else { continue }
+            let start = timestamp - shift
+            let body = String(line[marker.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if body.isEmpty {
+                if let previous = rows.last, previous.line.time < start, previous.line.end == nil,
+                   start >= (previous.timings.last?.end ?? previous.timings.last?.start ?? 0) {
+                    rows[rows.count - 1].line.end = start
+                }
+                continue
+            }
+            let matches = pattern.matches(in: body, range: NSRange(body.startIndex..., in: body))
             var text = ""
             var timings: [CharacterTiming] = []
+            var lastEnd: Double?
+            var cursor = body.startIndex
+            var current: CharacterTiming?
 
-            for (index, match) in matches.enumerated() {
-                guard let marker = Range(match.range, in: body),
-                      let relative = Range(match.range(at: 1), in: body).flatMap({ Double(body[$0]) }),
-                      let length = Range(match.range(at: 2), in: body).flatMap({ Double(body[$0]) }),
-                      (relative + length).isFinite else { continue }
-                let next = index + 1 < matches.count ? Range(matches[index + 1].range, in: body)?.lowerBound : nil
-                let word = body[marker.upperBound..<(next ?? body.endIndex)]
-                let start = lineStart + relative / 1000
-                let step = length / 1000 / Double(max(word.count, 1))
+            for match in matches {
+                guard let range = Range(match.range, in: body),
+                      let stamp = Range(match.range(at: 1), in: body) else { continue }
+                let word = body[cursor..<range.lowerBound]
                 text += word
-                timings.append(contentsOf: word.indices.enumerated().map { index, _ in
-                    .init(start: start + Double(index) * step, end: start + Double(index + 1) * step)
-                })
-            }
+                let boundary = timestampValue(from: body[stamp]).map { $0 - shift }
+                let closingTag = range.upperBound == body.endIndex || body[range.upperBound...].hasPrefix("<")
+                if var current {
+                    if closingTag, let boundary, boundary > current.start {
+                        current = CharacterTiming(start: current.start, end: boundary)
+                        lastEnd = boundary
+                    }
+                    timings.append(contentsOf: repeatElement(current, count: word.count))
+                }
 
-            if matches.isEmpty { text = body.trimmingCharacters(in: .whitespaces) }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            entries.append((.init(time: max(0, lineStart), text: text), timings))
+                if lxMusic, let length = Range(match.range(at: 2), in: body),
+                   let ms = Double(body[stamp]), let duration = Double(body[length]), (ms + duration).isFinite {
+                    current = CharacterTiming(start: start + ms / 1000, end: start + (ms + duration) / 1000)
+                } else if let boundary {
+                    current = CharacterTiming(start: boundary)
+                } else {
+                    current = nil
+                }
+                cursor = range.upperBound
+            }
+            let tail = body[cursor...]
+            text += tail
+            if let current {
+                timings.append(contentsOf: repeatElement(current, count: tail.count))
+            }
+            guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            let end = tail.isEmpty ? lastEnd : nil
+            rows.append((.init(time: max(0, start), text: text, end: end), timings.count == text.count ? timings : []))
         }
-
-        guard entries.contains(where: { !$0.timings.isEmpty }) else { return nil }
-        entries.sort { $0.line.time < $1.line.time }
-        return .init(text: entries.map(\.line.text).joined(separator: "\n"), lines: entries.map(\.line),
-                     characterTimings: entries.map(\.timings))
-    }
-
-    static func parseSyncedLyrics(_ lrc: String) -> (lines: [SyncedLine], characterTimes: [[Double]]) {
-        var parsedLines: [SyncedLine] = []
-        var parsedCharacterTimes: [[Double]] = []
-
-        lrc.split(whereSeparator: \.isNewline).forEach { lineSub in
-            let line = String(lineSub)
-            guard let lineMatch = firstTimestampMatch(in: line, opening: "[", closing: "]"),
-                  let lineTime = timestampValue(from: lineMatch.value) else {
-                return
-            }
-
-            let lyricStart = line.index(line.startIndex, offsetBy: lineMatch.endOffset)
-            let lyricBody = String(line[lyricStart...]).trimmingCharacters(in: .whitespaces)
-            let inlineSegments = inlineTimedSegments(from: lyricBody)
-            let text: String
-            let times: [Double]
-
-            if inlineSegments.isEmpty {
-                text = lyricBody
-                times = []
-            } else {
-                text = inlineSegments.map(\.text).joined()
-                times = characterTimes(from: inlineSegments)
-            }
-
-            if !text.isEmpty {
-                parsedLines.append((lineTime, text))
-                parsedCharacterTimes.append(times.count == text.count ? times : [])
-            }
-        }
-
-        let combined = zip(parsedLines, parsedCharacterTimes)
-            .sorted { $0.0.time < $1.0.time }
-
-        return (
-            lines: combined.map(\.0),
-            characterTimes: combined.map(\.1)
-        )
-    }
-
-    static func parseQQMusicQRC(_ qrc: String, absoluteWordTimes: Bool = false) -> (lines: [SyncedLine], characterTimes: [[Double]]) {
-        var parsedLines: [SyncedLine] = []
-        var parsedCharacterTimes: [[Double]] = []
-
-        qrc.split(whereSeparator: \.isNewline).forEach { lineSub in
-            let line = String(lineSub)
-            guard line.first == "[",
-                  let close = line.firstIndex(of: "]") else {
-                return
-            }
-
-            let lineTiming = String(line[line.index(after: line.startIndex)..<close]).split(separator: ",")
-            guard lineTiming.count >= 1,
-                  let lineStartMS = Double(lineTiming[0]) else {
-                return
-            }
-
-            let bodyStart = line.index(after: close)
-            let body = String(line[bodyStart...])
-            let segments = qrcTimedSegments(from: body, lineStartMS: lineStartMS, absoluteWordTimes: absoluteWordTimes)
-            let text = segments.map(\.text).joined()
-            let times = segments.map(\.time)
-
-            if !text.isEmpty {
-                parsedLines.append((lineStartMS / 1000, text))
-                parsedCharacterTimes.append(times.count == text.count ? times : [])
-            }
-        }
-
-        let combined = zip(parsedLines, parsedCharacterTimes)
-            .sorted { $0.0.time < $1.0.time }
-
-        return (
-            lines: combined.map(\.0),
-            characterTimes: combined.map(\.1)
-        )
+        return .init(rows: rows)
     }
 
     static func lines(fromPlainLyrics lyrics: String) -> [String] {
@@ -185,7 +138,7 @@ enum LyricsDisplayText {
     }
 
     static func currentSyncedIndex(from syncedLyrics: [(time: Double, text: String)], elapsed: Double) -> Int? {
-        guard !syncedLyrics.isEmpty else { return nil }
+        guard let first = syncedLyrics.first, elapsed >= first.time else { return nil }
 
         var low = 0
         var high = syncedLyrics.count - 1
@@ -202,41 +155,6 @@ enum LyricsDisplayText {
         }
 
         return index
-    }
-
-    static func activeCharacterIndex(from syncedLyrics: [(time: Double, text: String)], elapsed: Double) -> Int? {
-        guard let progress = activeCharacterProgress(from: syncedLyrics, elapsed: elapsed) else {
-            return nil
-        }
-        guard let lineIndex = currentSyncedIndex(from: syncedLyrics, elapsed: elapsed) else {
-            return nil
-        }
-
-        let characterCount = syncedLyrics[lineIndex].text.count
-        guard characterCount > 0 else { return nil }
-        return min(characterCount - 1, Int(progress))
-    }
-
-    static func activeCharacterProgress(from syncedLyrics: [(time: Double, text: String)], elapsed: Double) -> Double? {
-        guard let lineIndex = currentSyncedIndex(from: syncedLyrics, elapsed: elapsed) else {
-            return nil
-        }
-
-        let text = syncedLyrics[lineIndex].text
-        let characterCount = text.count
-        guard characterCount > 0 else { return nil }
-
-        let start = syncedLyrics[lineIndex].time
-        let nextStart: Double
-        if lineIndex + 1 < syncedLyrics.count {
-            nextStart = syncedLyrics[lineIndex + 1].time
-        } else {
-            nextStart = start + max(2.0, Double(characterCount) * 0.18)
-        }
-
-        let duration = max(nextStart - start, 0.6)
-        let progress = min(max((elapsed - start) / duration, 0), 0.999)
-        return min(Double(characterCount - 1), progress * Double(characterCount))
     }
 
     static func matchesPlaybackTimeline(_ candidate: [SyncedLine], reference: [SyncedLine]) -> Bool {
@@ -269,206 +187,10 @@ enum LyricsDisplayText {
             .filter { $0.isLetter || $0.isNumber }
     }
 
-    static func activeLineProgress(
-        from syncedLyrics: [(time: Double, text: String)],
-        characterTimings: [[CharacterTiming]],
-        elapsed: Double,
-        leadTime: Double = 0
-    ) -> Double? {
-        guard let lineIndex = currentSyncedIndex(from: syncedLyrics, elapsed: elapsed) else {
-            return nil
-        }
-
-        let text = syncedLyrics[lineIndex].text
-        let start = syncedLyrics[lineIndex].time
-        let nextStart: Double
-        if lineIndex + 1 < syncedLyrics.count {
-            nextStart = syncedLyrics[lineIndex + 1].time
-        } else {
-            nextStart = start + max(2.0, Double(text.count) * 0.18)
-        }
-
-        let adjustedElapsed = min(elapsed + leadTime, nextStart)
-        if characterTimings.indices.contains(lineIndex),
-           let timedProgress = perCharacterProgress(
-            text: text,
-            timings: characterTimings[lineIndex],
-            elapsed: adjustedElapsed,
-            lineEnd: nextStart
-           ) {
-            return timedProgress
-        }
-
-        return nil
-    }
-
-    static func karaokeProgress(for text: String, rawProgress: Double, duration: Double) -> Double {
-        min(max(rawProgress, 0), 1)
-    }
-
-    private static func perCharacterProgress(
-        text: String,
-        timings: [CharacterTiming],
-        elapsed: Double,
-        lineEnd: Double
-    ) -> Double? {
-        let characterCount = text.count
-        guard characterCount > 0, timings.count == characterCount else {
-            return nil
-        }
-
-        if elapsed <= timings[0].start {
-            return 0
-        }
-
-        for (index, timing) in timings.enumerated() {
-            let start = timing.start
-            if elapsed < start { return Double(index) / Double(characterCount) }
-
-            let nextStart = index + 1 < timings.count ? timings[index + 1].start : lineEnd
-            let end = min(timing.end ?? nextStart, nextStart)
-            guard end > start else { continue }
-
-            if elapsed < end {
-                let local = min(max((elapsed - start) / (end - start), 0), 1)
-                return (Double(index) + local) / Double(characterCount)
-            }
-        }
-
-        return 1
-    }
-
-    private struct TimestampMatch {
-        let value: String
-        let endOffset: Int
-    }
-
-    private struct InlineTimedSegment {
-        let time: Double
-        let text: String
-    }
-
-    private static func firstTimestampMatch(in line: String, opening: Character, closing: Character) -> TimestampMatch? {
-        guard line.first == opening,
-              let closingIndex = line.firstIndex(of: closing) else {
-            return nil
-        }
-
-        let rawValue = String(line[line.index(after: line.startIndex)..<closingIndex])
-        let endOffset = line.distance(from: line.startIndex, to: line.index(after: closingIndex))
-        return TimestampMatch(value: rawValue, endOffset: endOffset)
-    }
-
-    private static func inlineTimedSegments(from lyricBody: String) -> [InlineTimedSegment] {
-        var segments: [InlineTimedSegment] = []
-        var cursor = lyricBody.startIndex
-
-        while cursor < lyricBody.endIndex {
-            guard lyricBody[cursor] == "<",
-                  let close = lyricBody[cursor...].firstIndex(of: ">") else {
-                cursor = lyricBody.index(after: cursor)
-                continue
-            }
-
-            let timestampText = String(lyricBody[lyricBody.index(after: cursor)..<close])
-            guard let time = timestampValue(from: timestampText) else {
-                cursor = lyricBody.index(after: close)
-                continue
-            }
-
-            let textStart = lyricBody.index(after: close)
-            var nextTimestamp = textStart
-            while nextTimestamp < lyricBody.endIndex, lyricBody[nextTimestamp] != "<" {
-                nextTimestamp = lyricBody.index(after: nextTimestamp)
-            }
-
-            let text = String(lyricBody[textStart..<nextTimestamp])
-            if !text.isEmpty {
-                segments.append(InlineTimedSegment(time: time, text: text))
-            }
-            cursor = nextTimestamp
-        }
-
-        return segments
-    }
-
-    private static func characterTimes(from segments: [InlineTimedSegment]) -> [Double] {
-        var times: [Double] = []
-
-        for index in segments.indices {
-            let segment = segments[index]
-            let characters = Array(segment.text)
-            guard !characters.isEmpty else { continue }
-
-            if characters.count == 1 {
-                times.append(segment.time)
-                continue
-            }
-
-            let nextTime = index + 1 < segments.count ? segments[index + 1].time : nil
-            guard let nextTime, nextTime > segment.time else {
-                times.append(contentsOf: Array(repeating: segment.time, count: characters.count))
-                continue
-            }
-
-            let step = (nextTime - segment.time) / Double(characters.count)
-            for characterIndex in characters.indices {
-                times.append(segment.time + (Double(characterIndex) * step))
-            }
-        }
-
-        return times
-    }
-
-    private static func qrcTimedSegments(from body: String, lineStartMS: Double, absoluteWordTimes: Bool) -> [InlineTimedSegment] {
-        var segments: [InlineTimedSegment] = []
-        var cursor = body.startIndex
-        var timestampsAreAbsolute = absoluteWordTimes
-
-        while cursor < body.endIndex {
-            guard body[cursor] == "(",
-                  let close = body[cursor...].firstIndex(of: ")") else {
-                cursor = body.index(after: cursor)
-                continue
-            }
-
-            let timing = String(body[body.index(after: cursor)..<close]).split(separator: ",")
-            guard let offsetMS = timing.first.flatMap({ Double($0) }) else {
-                cursor = body.index(after: close)
-                continue
-            }
-
-            let textStart = body.index(after: close)
-            var nextTiming = textStart
-            while nextTiming < body.endIndex, body[nextTiming] != "(" {
-                nextTiming = body.index(after: nextTiming)
-            }
-
-            let text = String(body[textStart..<nextTiming])
-            if !text.isEmpty {
-                if segments.isEmpty, offsetMS == lineStartMS {
-                    timestampsAreAbsolute = true
-                }
-                let segmentStart = (offsetMS + (timestampsAreAbsolute ? 0 : lineStartMS)) / 1000
-                let characters = Array(text)
-                for index in characters.indices {
-                    segments.append(InlineTimedSegment(time: segmentStart, text: String(characters[index])))
-                }
-            }
-            cursor = nextTiming
-        }
-
-        return segments
-    }
-
-    private static func timestampValue(from text: String) -> Double? {
+    private static func timestampValue(from text: Substring) -> Double? {
         let parts = text.split(separator: ":", maxSplits: 1)
-        guard parts.count == 2,
-              let minutes = Double(parts[0]),
-              let seconds = Double(parts[1]) else {
-            return nil
-        }
-
+        guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]),
+              seconds < 60, (minutes * 60 + seconds).isFinite else { return nil }
         return minutes * 60 + seconds
     }
 
@@ -487,5 +209,152 @@ enum LyricsDisplayText {
             let text = syncedLyrics.indices.contains(index) ? syncedLyrics[index].text : ""
             return Line(text: text, isCurrent: index == currentIndex)
         }
+    }
+}
+
+/// One cue spans the characters that share an interval in the source. Core Text uses UTF-16 offsets.
+struct LyricTimeline: Sendable {
+    struct Cue: Equatable, Sendable {
+        let range: Range<Int>
+        let start: Double
+        let end: Double?
+
+        func progress(at time: Double) -> Double {
+            guard time >= start else { return 0 }
+            guard let end, end > start else { return 1 }
+            return min(1, (time - start) / (end - start))
+        }
+    }
+
+    struct Row: Sendable {
+        let text: String
+        let start: Double
+        let end: Double?
+        let cues: [Cue]
+        let motionEnd: Double
+        let focusEnd: Double?
+
+        init(line: DesktopLyricsCache.Entry.Line, timings: [LyricsDisplayText.CharacterTiming], next: Double?) {
+            text = line.text
+            start = line.time
+            let explicitEnd = line.end.flatMap { $0.isFinite && $0 > line.time ? $0 : nil }
+            cues = Self.cues(text: line.text, timings: timings, start: line.time, limit: next, end: explicitEnd)
+            let stop = explicitEnd ?? cues.last?.end ?? next
+            motionEnd = min(next ?? .infinity, explicitEnd ?? .infinity)
+            end = stop
+            // Let the completed line settle through a short breath before the next scroll.
+            if let stop, let next, next - stop < 0.55 {
+                focusEnd = next
+            } else {
+                focusEnd = stop
+            }
+        }
+
+        private static func cues(text: String, timings: [LyricsDisplayText.CharacterTiming],
+                                 start: Double, limit: Double?, end: Double?) -> [Cue] {
+            guard !timings.isEmpty, timings.count == text.count else { return [] }
+            var cues: [Cue] = []
+            var offset = 0
+            var first = 0
+            for (index, character) in text.enumerated() {
+                let timing = timings[index]
+                guard timing.start.isFinite, timing.start >= start || start == 0,
+                      timing.start < (limit ?? .infinity), timing.start < (end ?? .infinity),
+                      timing.end.map({ $0.isFinite && $0 >= timing.start }) ?? true else { return [] }
+                offset += character.utf16.count
+                let next = index + 1 < timings.count ? timings[index + 1] : nil
+                if next == timing { continue }
+                if let next, next.start < timing.start { return [] }
+                // Start-only LRC can use the next word boundary. The last onset has no implicit duration.
+                let stop = timing.end ?? next?.start ?? end
+                cues.append(.init(range: first..<offset, start: timing.start, end: stop))
+                first = offset
+            }
+            return cues
+        }
+    }
+
+    struct Gap: Equatable, Sendable {
+        let start: Double
+        let end: Double
+
+        init?(start: Double, end: Double, isIntro: Bool = false) {
+            // An interlude needs room for both the entry and the exit of the dots.
+            guard end - start >= (isIntro ? 2 : 3) else { return nil }
+            self.start = start
+            self.end = end
+        }
+
+        func brightness(dot: Int, at time: Double) -> Double {
+            let progress = (time - start) / (end - start)
+            let value = min(1, max(0, progress * 3 - Double(dot)))
+            return 0.28 + 0.72 * value * value * (3 - 2 * value)
+        }
+    }
+
+    enum Target: Hashable, Sendable {
+        case gap(Int)
+        case line(Int)
+    }
+
+    struct Focus: Equatable {
+        let target: Target
+        let active: Int?
+    }
+
+    let id = UUID()
+    let lines: [LyricsDisplayText.SyncedLine]
+    let rows: [Row]
+    let gaps: [Int: Gap]
+    let targets: [Target]
+
+    /// Rank recordings by rows with usable timing, then by independent highlight intervals.
+    var timingCoverage: (lines: Int, cues: Int) {
+        rows.reduce(into: (lines: 0, cues: 0)) { coverage, row in
+            if !row.cues.isEmpty { coverage.lines += 1 }
+            coverage.cues += row.cues.count
+        }
+    }
+
+    init(entry: DesktopLyricsCache.Entry) {
+        lines = entry.syncedLines
+        var rows: [Row] = []
+        var gaps: [Int: Gap] = [:]
+        var targets: [Target] = []
+        for index in entry.lines.indices {
+            let timings = entry.characterTimings.indices.contains(index) ? entry.characterTimings[index] : []
+            let next = entry.lines.indices.contains(index + 1) ? entry.lines[index + 1].time : nil
+            let row = Row(line: entry.lines[index], timings: timings, next: next)
+            let previousEnd = rows.last?.end ?? 0
+            if let gap = Gap(start: previousEnd, end: row.start, isIntro: index == 0) {
+                gaps[index] = gap
+                targets.append(.gap(index))
+            }
+            rows.append(row)
+            targets.append(.line(index))
+        }
+        self.rows = rows
+        self.gaps = gaps
+        self.targets = targets
+    }
+
+    func focus(at time: Double) -> Focus {
+        let index = LyricsDisplayText.currentSyncedIndex(from: lines, elapsed: time)
+        let next = (index ?? -1) + 1
+        if let gap = gaps[next], time >= gap.start {
+            return Focus(target: .gap(next), active: nil)
+        }
+        guard let index else { return Focus(target: .line(0), active: nil) }
+        let singing = time < (rows[index].focusEnd ?? .infinity)
+        return Focus(target: .line(index), active: singing ? index : nil)
+    }
+
+    func nextBoundary(after time: Double) -> Double? {
+        guard let index = LyricsDisplayText.currentSyncedIndex(from: lines, elapsed: time) else {
+            return rows.first?.start
+        }
+        let next = rows.indices.contains(index + 1) ? rows[index + 1].start : nil
+        if let end = rows[index].focusEnd, end > time { return min(end, next ?? .infinity) }
+        return next
     }
 }

@@ -167,7 +167,6 @@ class AppleMusicController: MediaControllerProtocol {
                 set currentTrackName to name of current track
                 set currentTrackArtist to artist of current track
                 set currentTrackAlbum to album of current track
-                set trackPosition to player position
                 set trackDuration to duration of current track
                 set shuffleState to shuffle enabled
                 set repeatState to song repeat
@@ -187,6 +186,7 @@ class AppleMusicController: MediaControllerProtocol {
                 
                 set currentVolume to sound volume
                 set favoriteState to favorited of current track
+                set trackPosition to player position
                 return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatValue, currentVolume, artData, favoriteState}
             on error
                 return {false, "Not Playing", "Unknown", "Unknown", 0, 0, false, 0, 50, "", false}

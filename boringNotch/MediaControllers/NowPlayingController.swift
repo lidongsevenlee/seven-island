@@ -240,7 +240,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     @MainActor
     private func setupNowPlayingObserver() async {
-        guard let process = makeAdapterProcess(arguments: ["stream"]) else {
+        guard let process = makeAdapterProcess(arguments: ["stream", "--micros"]) else {
             isStreamUnavailable = true
             return
         }
@@ -318,7 +318,7 @@ struct NowPlayingUpdate: Codable {
         state.title = payload.title ?? state.title
         state.artist = payload.artist ?? state.artist
         state.album = payload.album ?? state.album
-        state.duration = payload.duration ?? state.duration
+        state.duration = payload.durationMicros.map { $0 / 1_000_000 } ?? payload.duration ?? state.duration
         if PlayerLyricsCatalog.Source(bundleIdentifier: identifier) != nil {
             if let contentID = payload.contentItemIdentifier {
                 state.lyricsSongID = PlayerLyricsCatalog.Source.numericSongID(contentID)
@@ -326,22 +326,29 @@ struct NowPlayingUpdate: Codable {
                 state.lyricsSongID = nil
             }
         }
-        if let time = payload.elapsedTime {
-            state.currentTime = time
-        } else if inheritsPrevious, previous.isPlaying, payload.playing == false {
-            let elapsed = max(0, now.timeIntervalSince(previous.lastUpdated))
-            let position = previous.currentTime + previous.playbackRate * elapsed
-            state.currentTime = state.duration > 0 ? min(position, state.duration) : position
+        let position = payload.elapsedTimeMicros.map { $0 / 1_000_000 } ?? payload.elapsedTime
+        let timestamp = payload.timestampEpochMicros.map { Date(timeIntervalSince1970: $0 / 1_000_000) }
+            ?? payload.timestamp.flatMap {
+                (try? Date($0, strategy: .iso8601)) ?? (try? Date($0, strategy: .iso8601.time(includingFractionalSeconds: true)))
+            }
+        let clockChanged = payload.playing.map { $0 != previous.isPlaying } == true
+            || payload.playbackRate.map { $0 != previous.playbackRate } == true
+        if let position {
+            state.currentTime = position
+            state.lastUpdated = timestamp ?? now
+        } else if !inheritsPrevious || state.title != previous.title {
+            state.currentTime = 0
+            state.lastUpdated = timestamp ?? now
+        } else if clockChanged {
+            // Anchor a rate change at the position reached with the preceding rate.
+            let change = timestamp ?? now
+            state.currentTime = previous.clock.position(at: change)
+            state.lastUpdated = change
         }
         if let mode = payload.shuffleMode { state.isShuffled = mode != 1 }
         if let mode = payload.repeatMode { state.repeatMode = RepeatMode(rawValue: mode) ?? .off }
         if let artwork = payload.artworkData {
             state.artwork = Data(base64Encoded: artwork.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        if let timestamp = payload.timestamp.flatMap({ ISO8601DateFormatter().date(from: $0) }) {
-            state.lastUpdated = timestamp
-        } else if !inheritsPrevious || payload.elapsedTime != nil || payload.playing.map({ $0 != previous.isPlaying }) == true {
-            state.lastUpdated = now
         }
         state.playbackRate = payload.playbackRate ?? state.playbackRate
         state.isPlaying = payload.playing ?? state.isPlaying
@@ -371,6 +378,9 @@ struct NowPlayingPayload: Codable {
     let album: String?
     let duration: Double?
     let elapsedTime: Double?
+    let elapsedTimeMicros: Double?
+    let durationMicros: Double?
+    let timestampEpochMicros: Double?
     let shuffleMode: Int?
     let repeatMode: Int?
     let artworkData: String?
