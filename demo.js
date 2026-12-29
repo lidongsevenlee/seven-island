@@ -465,7 +465,7 @@ function launch(id, keyboard = false) {
       const body = showWindow(id,windowNames[id],$('#'+id+'-content').innerHTML)
       const link = $('#download').cloneNode(true)
       link.removeAttribute('id')
-      link.textContent = '下载 macOS 版 · 2.1.13'
+      link.textContent = '下载 macOS 版 · 2.1.14'
       link.className = 'blue'
       body.append(link)
       break

@@ -82,6 +82,7 @@ svg{flex-shrink:0}
 .window-body ol{padding-left:1.4em}
 .window-body button{padding:7px 10px;border-radius:8px}
 .window-body button:hover{background:#0001}
+.window-body a.blue{background:#0667d5!important;color:#fff}
 .window-body .blue{display:flex;border-radius:9px;padding:7px 16px;justify-content:center;margin:16px auto 0;width:max-content}
 .about,.focus{text-align:center}
 .about img{width:76px;margin:0 auto 10px}

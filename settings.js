@@ -83,7 +83,7 @@ function settingsContent() {
         group('窗口外观',toggle('shadow','启用窗口阴影')+toggle('radius','圆角缩放'))+
         group('窗口行为',toggle('extend','扩展悬停区域')+toggle('hideTitle','隐藏标题栏')+toggle('lockScreen','在锁屏时显示刘海')+toggle('hideRecording','在录屏时隐藏'),webNote)
     case 'about':
-      return group('版本信息',cell('版本名称','Flying Rabbit 🐇🪽')+cell('版本','2.1.13 (2113)')+
+      return group('版本信息',cell('版本名称','Flying Rabbit 🐇🪽')+cell('版本','2.1.14 (2114)')+
         cell('<button data-open="updates">检查更新…</button>'))+
         group('软件更新',toggle('autoCheck','自动检查更新')+toggle('autoDownload','自动下载更新',!prefs.autoCheck))+
         group('',cell(`<a href="${$('#github').href}" target="_blank" rel="noopener">GitHub ↗</a>`))+
@@ -257,12 +257,12 @@ async function checkUpdates() {
       const feed=new DOMParser().parseFromString(await response.text(),'application/xml')
       const latest=feed.querySelector('item title')?.textContent.trim()
       if (/^\d+\.\d+\.\d+$/.test(latest)) {
-        result=latest.localeCompare('2.1.13',undefined,{numeric:true})>0 ? '发现新版本 '+latest : 'Seven Island 已是最新版本。'
+        result=latest.localeCompare('2.1.14',undefined,{numeric:true})>0 ? '发现新版本 '+latest : 'Seven Island 已是最新版本。'
       }
     }
   } catch { /* Keep the releases link available offline. */ }
   if (!body.isConnected) return
-  body.innerHTML=`<div class="about"><img src="assets/icon.png" alt=""><b>Seven Island 2.1.13</b><p>${result}</p><a href="${$('#github').href}/releases/latest" target="_blank" rel="noopener">查看最新发布版本 ↗</a><button class="blue">完成</button></div>`
+  body.innerHTML=`<div class="about"><img src="assets/icon.png" alt=""><b>Seven Island 2.1.14</b><p>${result}</p><a href="${$('#github').href}/releases/latest" target="_blank" rel="noopener">查看最新发布版本 ↗</a><button class="blue">完成</button></div>`
   $('button',body).onclick=()=>body.parentElement.remove()
 }
 applyPrefs()
