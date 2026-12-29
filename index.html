@@ -2,157 +2,160 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Seven Island 是一款开源 macOS 刘海应用，支持音乐控制、剪贴板分类、项目打开、备忘录、待办、应用启动、屏幕取色、截图标注与悬浮缩放。">
-  <meta name="theme-color" content="#fbfbfb">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="Seven Island">
-  <meta property="og:description" content="Seven Island 的原生界面操作录屏与 macOS 下载。">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Seven Island · Mac 上的灵动岛</title>
+  <meta name="description" content="在桌面上体验 Seven Island。悬停展开 Mac 刘海，播放音乐、整理剪贴板、打开项目、写备忘录、管理待办、启动应用、取色和截图。">
+  <meta name="theme-color" content="#173575">
+  <meta property="og:title" content="Seven Island · Mac 上的灵动岛">
+  <meta property="og:description" content="把鼠标移到屏幕顶部，在网页里体验 Seven Island。">
   <meta property="og:url" content="https://lidongsevenlee.github.io/seven-island/">
-  <meta property="og:image" content="https://lidongsevenlee.github.io/seven-island/assets/seven-island-todo-210.jpg">
+  <meta property="og:image" content="https://lidongsevenlee.github.io/seven-island/assets/desktop/island.webp">
   <link rel="icon" href="assets/icon.png">
   <link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=210">
-  <script src="demo.js?v=210" defer></script>
-  <title>Seven Island</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="island.css">
+  <script src="icons.js" defer></script>
+  <script src="demo.js" defer></script>
+  <script src="panels.js" defer></script>
+  <script src="music.js" defer></script>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+  <script src="capture.js" defer></script>
 </head>
 <body>
-  <main id="main">
-    <figure id="demo" aria-labelledby="product-name">
-      <div class="hero">
-        <img class="wallpaper" src="assets/showcase-2560.jpg" srcset="assets/showcase-1280.jpg 1280w, assets/showcase-2560.jpg 2560w" sizes="100vw" alt="" fetchpriority="high">
-        <div class="hero-content">
-          <h1 class="product-notch" id="product-name"><img src="assets/icon.png" width="24" height="24" alt="Seven Island"></h1>
-          <a class="download-link" href="https://github.com/lidongsevenlee/seven-island/releases/download/v2.1.13/Seven-Island-2.1.13.dmg">
-            <span class="download-icon" aria-hidden="true"><span></span></span>下载 macOS 版 · 2.1.13
-          </a>
-          <div class="capture-frame">
-            <div class="capture-viewport">
-              <div id="panel-music" role="tabpanel" aria-labelledby="tab-music" tabindex="0">
-                <video muted playsinline preload="none" poster="assets/seven-island-music-210.jpg" data-src="assets/seven-island-music-210.mp4" aria-label="音乐录屏。将鼠标移到刘海展开播放器，查看同步歌词和频谱，暂停与恢复播放。"></video>
-              </div>
-              <div id="panel-clipboard" role="tabpanel" aria-labelledby="tab-clipboard" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-clipboard-210.jpg" data-src="assets/seven-island-clipboard-210.mp4" aria-label="剪贴板录屏。展开刘海后依次筛选文本、图片和文件，再搜索文件名。"></video>
-              </div>
-              <div id="panel-vscode" role="tabpanel" aria-labelledby="tab-vscode" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-projects-210.jpg" data-src="assets/seven-island-projects-210.mp4" aria-label="项目录屏。从折叠态展开，搜索 IslandDemo，点击条目后在默认的 VS Code 打开项目。"></video>
-              </div>
-              <div id="panel-memo" role="tabpanel" aria-labelledby="tab-memo" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-memo-210.jpg" data-src="assets/seven-island-memo-210.mp4" aria-label="备忘录录屏。展开刘海后切换到本周计划，编辑内容，再新建备忘录。"></video>
-              </div>
-              <div id="panel-todo" role="tabpanel" aria-labelledby="tab-todo" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-todo-210.jpg" data-src="assets/seven-island-todo-210.mp4" aria-label="待办录屏。从折叠态展开，新增一项待办并标记完成，再切换到全部和日期视图。"></video>
-              </div>
-              <div id="panel-launcher" role="tabpanel" aria-labelledby="tab-launcher" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-launcher-210.jpg" data-src="assets/seven-island-launcher-210.mp4" aria-label="应用启动器录屏。从折叠态展开，搜索 Focus Timer 并打开示例应用。"></video>
-              </div>
-              <div id="panel-toolbox" role="tabpanel" aria-labelledby="tab-toolbox" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-toolbox-210.jpg" data-src="assets/seven-island-toolbox-210.mp4" aria-label="工具集取色器录屏。从折叠态展开，点击屏幕取色并选中青色样块，查看 HEX 和 RGB。选中的 HEX 会自动复制。"></video>
-              </div>
-              <div id="panel-screenshot" role="tabpanel" aria-labelledby="tab-screenshot" tabindex="0" hidden>
-                <video muted playsinline preload="none" poster="assets/seven-island-screenshot-f1-210.jpg" data-src="assets/seven-island-screenshot-f1-210.mp4" aria-label="Seven Island 截图录屏。按 F1 开始截图，框选区域并添加文字标注，再将截图悬浮，以中心点缩放并查看右上角的比例。"></video>
-              </div>
-            </div>
+<main id="desktop">
+  <img id="wallpaper" src="assets/showcase-2560.jpg" alt="" fetchpriority="high">
+  <nav id="menubar" aria-label="Mac 菜单栏">
+    <button data-menu="apple" aria-label="苹果菜单"><img class="apple" src="assets/apple.svg" alt=""></button>
+    <button data-menu="finder"><b>访达</b></button>
+    <button data-menu="file">文件</button>
+    <button data-menu="view">显示</button>
+    <button data-menu="window">窗口</button>
+    <button data-menu="help">帮助</button>
+    <span class="spacer"></span>
+    <button data-menu="island" id="status" title="Seven Island" aria-label="Seven Island 菜单栏图标" aria-haspopup="menu"><img width="16" height="16" src="assets/desktop/status.png" alt=""></button>
+    <button data-open="controls" aria-label="电池电量 86%"><i class="battery"></i></button>
+    <button data-open="controls" aria-label="无线局域网" data-icon="Wifi"></button>
+    <button data-open="launcher" aria-label="搜索应用" data-icon="Search"></button>
+    <button data-open="controls" aria-label="控制中心"><i class="switches"></i></button>
+    <button data-open="calendar" id="clock" aria-label="日历"></button>
+  </nav>
+
+  <section id="island" aria-label="Seven Island 灵动岛">
+    <div class="island-shell">
+      <button id="compact" aria-label="展开灵动岛" aria-expanded="false" aria-controls="expanded">
+        <span class="cover"></span>
+        <span class="song-preview" hidden></span>
+        <span class="mini-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      </button>
+      <div id="expanded" inert>
+        <header>
+          <div role="tablist" aria-label="灵动岛功能" id="tabs"></div>
+          <button id="mirror" data-icon="Webcam" aria-label="镜像" hidden></button>
+          <button id="pin" aria-label="面板常驻" aria-pressed="false" data-icon="LockOpen"></button>
+          <button id="panel-settings" data-open="settings" aria-label="设置" title="设置"><img src="assets/desktop/profile.png" alt=""><span data-icon="Settings"></span></button>
+          <button id="collapse" aria-label="收起灵动岛" data-icon="ChevronUp"></button>
+        </header>
+        <section id="music" role="tabpanel" aria-labelledby="tab-music">
+          <div class="album">
+            <button class="cover" aria-label="更换曲目" id="cover"></button>
+            <span class="music-source"></span>
           </div>
-        </div>
+          <div class="player">
+            <strong id="track-name"></strong>
+            <span id="artist"></span>
+            <input type="range" min="0" max="32" value="0" step=".01" id="seek" aria-label="播放进度">
+            <div id="progress"><span>0:00</span><span>0:32</span></div>
+            <canvas id="spectrum" width="420" height="110"></canvas>
+            <div class="transport"></div>
+          </div>
+          <div id="lyrics" aria-label="同步歌词示例"><div></div></div>
+          <audio preload="none" id="audio"></audio>
+        </section>
+        <section id="clipboard" role="tabpanel" aria-labelledby="tab-clipboard" hidden>
+          <div class="segments" id="types"></div>
+          <div class="search"><span data-icon="Search"></span><input type="search" placeholder="搜索剪贴板历史..." aria-label="搜索剪贴板历史"></div>
+          <div class="rows"></div>
+        </section>
+        <section id="projects" role="tabpanel" aria-labelledby="tab-projects" hidden>
+          <div class="search"><span data-icon="Search"></span><input type="search" placeholder="搜索项目..." aria-label="搜索项目"></div>
+          <div class="rows"></div>
+        </section>
+        <section id="memo" role="tabpanel" aria-labelledby="tab-memo" hidden>
+          <div class="toolbar">
+            <div class="segments" id="notes"></div>
+            <button id="add-note" aria-label="新建备忘录" data-icon="Plus"></button>
+          </div>
+          <textarea aria-label="备忘录内容" placeholder="记下待办、想法或临时内容…" spellcheck="false"></textarea>
+        </section>
+        <section id="todo" role="tabpanel" aria-labelledby="tab-todo" hidden>
+          <form id="new-task">
+            <input placeholder="添加待办…" aria-label="待办内容" required maxlength="500">
+            <button type="button" aria-label="计划时间" id="schedule" data-icon="Clock3"></button>
+            <button aria-label="添加待办" data-icon="Plus" disabled></button>
+          </form>
+          <div class="toolbar">
+            <div class="segments" id="filters"></div>
+            <button id="classify" aria-label="待办时间分类" data-icon="Clock3"></button>
+            <button id="filter-day" aria-label="筛选日期" data-icon="CalendarDays"></button>
+          </div>
+          <div class="rows"></div>
+        </section>
+        <section id="launcher" role="tabpanel" aria-labelledby="tab-launcher" hidden>
+          <div class="search"><span data-icon="Search"></span><input type="search" placeholder="搜索应用..." aria-label="搜索应用"></div>
+          <div class="apps rows"></div>
+        </section>
+        <section id="tools" role="tabpanel" aria-labelledby="tab-tools" hidden>
+          <div class="segments"><span>取色器</span></div>
+          <div class="picker">
+            <label for="color" class="swatch"><span data-icon="Pipette"></span><input type="color" aria-label="自选颜色" id="color" value="#65f3d0"></label>
+            <div class="color-values">
+              <button id="hex" aria-label="复制 HEX"></button>
+              <button id="rgb" aria-label="复制 RGB"></button>
+            </div>
+            <button data-open="sample"><span data-icon="Pipette"></span>屏幕取色</button>
+          </div>
+        </section>
       </div>
+    </div>
+  </section>
+  <div id="popover" hidden></div>
+  <button id="hint" data-open="island"><span data-icon="ChevronUp"></span><span id="hint-text">悬停展开灵动岛</span></button>
+  <div id="intro">
+    <button data-open="install" title="安装指南"><img src="assets/icon.png" width="38" height="38" alt=""><span><b>Seven Island</b><small>v2.1.13 · macOS 14+</small></span></button>
+    <div class="actions">
+      <a id="download" href="https://github.com/lidongsevenlee/seven-island/releases/download/v2.1.13/Seven-Island-2.1.13.dmg">
+        <img src="assets/apple.svg" alt="">下载 macOS 版
+      </a>
+      <a id="github" aria-label="GitHub 源码" target="_blank" rel="noopener" href="https://github.com/lidongsevenlee/seven-island">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.66 22.6c.58.11.79-.25.79-.56l-.01-2.15c-3.23.7-3.91-1.38-3.91-1.38-.53-1.34-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.26 3.39.97.11-.75.41-1.27.74-1.56-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11.1 11.1 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.78.11 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.45-5.31 5.74.42.36.79 1.07.79 2.16l-.01 3.17c0 .32.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg><span>GitHub</span>
+      </a>
+    </div>
+  </div>
+  <button class="resume" data-open="restart" hidden>打开 Seven Island</button>
+  <div id="windows"></div>
+  <nav id="dock" aria-label="最小化的窗口" hidden></nav>
+  <div id="shade"></div>
+  <div id="popup" hidden></div>
+  <div id="hud" hidden></div>
+  <div id="toast" role="status" hidden></div>
+  <noscript>请启用 JavaScript 以体验灵动岛。</noscript>
+</main>
 
-      <div class="demo-controls">
-        <div class="capture-tabs" role="tablist" aria-label="切换录屏场景">
-          <button id="tab-music" type="button" role="tab" aria-selected="true" aria-controls="panel-music">音乐</button>
-          <button id="tab-clipboard" type="button" role="tab" aria-selected="false" aria-controls="panel-clipboard" tabindex="-1">剪贴板</button>
-          <button id="tab-vscode" type="button" role="tab" aria-selected="false" aria-controls="panel-vscode" tabindex="-1">项目</button>
-          <button id="tab-memo" type="button" role="tab" aria-selected="false" aria-controls="panel-memo" tabindex="-1">备忘录</button>
-          <button id="tab-todo" type="button" role="tab" aria-selected="false" aria-controls="panel-todo" tabindex="-1">待办</button>
-          <button id="tab-launcher" type="button" role="tab" aria-selected="false" aria-controls="panel-launcher" tabindex="-1">应用启动器</button>
-          <button id="tab-toolbox" type="button" role="tab" aria-selected="false" aria-controls="panel-toolbox" tabindex="-1">工具集</button>
-          <button id="tab-screenshot" type="button" role="tab" aria-selected="false" aria-controls="panel-screenshot" tabindex="-1">截图</button>
-        </div>
-        <button id="motion-toggle" class="motion-toggle" type="button" aria-label="播放录屏" title="播放录屏">
-          <span id="motion-icon" aria-hidden="true">▶</span>
-        </button>
-      </div>
-      <figcaption class="sr-only">Seven Island 原生界面录屏，使用示例数据。</figcaption>
-      <p id="demo-error" class="demo-error" role="status" hidden>录屏加载失败。可以切换到其他场景。</p>
-    </figure>
-
-    <section class="capabilities" aria-labelledby="capabilities-title">
-      <h2 id="capabilities-title">常用功能</h2>
-      <ul class="capability-grid">
-        <li>
-          <div class="capability-icon music-icon" aria-hidden="true">♪</div>
-          <h3>音乐</h3>
-          <p>控制播放和进度，查看同步歌词与实时频谱。</p>
-        </li>
-        <li>
-          <div class="capability-icon clipboard-icon" aria-hidden="true"></div>
-          <h3>剪贴板</h3>
-          <p>按文本、图片和文件筛选剪贴板历史，也可搜索文件名。</p>
-        </li>
-        <li>
-          <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM8 11v4m4-4v2m4-2v5"/></svg></div>
-          <h3>项目</h3>
-          <p>搜索本地项目，可用 VS Code、Codex 或自选应用打开。</p>
-        </li>
-        <li>
-          <div class="capability-icon memo-icon" aria-hidden="true"></div>
-          <h3>备忘录</h3>
-          <p>用标签切换多份备忘录，编辑内容自动保存在本机。</p>
-        </li>
-        <li>
-          <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="5" cy="5" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="5" cy="19" r="1.6"/><path d="M10 5h11m-11 7h11m-11 7h11"/></svg></div>
-          <h3>待办</h3>
-          <p>自动记录创建和完成时间，可按任一种时间分类查看。过去未完成的事项会带到今天。</p>
-        </li>
-        <li>
-          <div class="capability-icon launcher-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
-          <h3>应用启动器</h3>
-          <p>搜索并打开应用程序，也可在设置中添加扫描目录。</p>
-        </li>
-        <li>
-          <div class="capability-icon toolbox-icon" aria-hidden="true"></div>
-          <h3>工具集</h3>
-          <p>从屏幕选取颜色，自动复制 HEX，并显示对应的 RGB。</p>
-        </li>
-      </ul>
-    </section>
-
-    <section class="requirements" aria-labelledby="requirements-title">
-      <h2 id="requirements-title">安装要求</h2>
-      <dl class="requirements-list">
-        <div>
-          <dt>系统版本</dt>
-          <dd>macOS 14 Sonoma 及以上。</dd>
-        </div>
-        <div>
-          <dt>截图</dt>
-          <dd>在「隐私与安全性」中允许屏幕录制。</dd>
-        </div>
-        <div>
-          <dt>实时频谱</dt>
-          <dd>使用 macOS 14.2 及以上版本，并允许系统音频录制。</dd>
-        </div>
-      </dl>
-
-      <div class="installation-steps">
-        <h3>安装步骤</h3>
-        <ol>
-          <li>下载并打开 DMG，将 <strong>Seven Island</strong> 拖入「应用程序」。</li>
-          <li>在「应用程序」里双击 Seven Island。</li>
-          <li>如果 macOS 拦截首次打开，打开<strong>「系统设置 → 隐私与安全性」</strong>，向下滚动至「安全性」，找到 Seven Island 后点击<strong>「仍要打开」</strong>，再点击「打开」确认。</li>
-        </ol>
-        <a href="https://support.apple.com/zh-cn/102445">查看 Apple 的打开 App 指南 <span aria-hidden="true">↗</span></a>
-      </div>
-      <div class="installation-steps">
-        <h3>2.1.13 更新</h3>
-        <p>换句时，歌词整段平滑上移，上一句逐渐淡出，下一句渐渐清晰。有字词时间的歌词会随演唱逐步点亮、轻轻起伏。仅有行时间的歌词按行同步，纯文本可滚动阅读。</p>
-        <p>改进了暂停、拖动进度和变速播放时的歌词同步。媒体设置中可以查看歌词来源和带有字词时间的行数，也可以单独关闭实时频谱。</p>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <a href="https://github.com/lidongsevenlee/seven-island">GitHub 源码 <span aria-hidden="true">↗</span></a>
-  </footer>
+<template id="install-content">
+  <div class="about"><img src="assets/icon.png" alt=""><h2>Seven Island</h2><p>macOS 14 Sonoma 及以上</p></div>
+  <ol>
+    <li>打开下载的 DMG，把 Seven Island 拖到「应用程序」。</li>
+    <li>在「应用程序」中双击 Seven Island，移动鼠标到屏幕顶部展开灵动岛。</li>
+    <li>使用截图功能时，请在「隐私与安全性」中允许屏幕录制。实时频谱需要 macOS 14.2 及以上，并允许系统音频录制。</li>
+  </ol>
+  <p><a href="https://support.apple.com/zh-cn/102445" target="_blank" rel="noopener">查看 Apple 的打开 App 指南 ↗</a></p>
+</template>
+<template id="release-content">
+  <h2>2.1.13 更新</h2>
+  <p>换句时，歌词整段平滑上移，上一句逐渐淡出，下一句渐渐清晰。有字词时间的歌词会随演唱逐步点亮、轻轻起伏。仅有行时间的歌词按行同步，纯文本可滚动阅读。</p>
+  <p>改进了暂停、拖动进度和变速播放时的歌词同步。媒体设置中可以查看歌词来源和带有字词时间的行数，也可以单独关闭实时频谱。</p>
+  <a href="https://github.com/lidongsevenlee/seven-island/releases" target="_blank" rel="noopener">历史版本 ↗</a>
+</template>
 </body>
 </html>
